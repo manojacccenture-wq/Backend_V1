@@ -17,7 +17,7 @@ export const startFoodERPIntegrationCron = () => {
                     if (task.type === "PROVISION_TENANT") {
                         success = await provisionFoodERPTenant(task.payload.tenantId, task.payload.storeName, task.payload.email, true);
                     } else if (task.type === "PROVISION_USER") {
-                        success = await provisionFoodERPUser(task.payload.tenantId, task.payload.userId, task.payload.email, task.payload.name, task.payload.msaasRole, true);
+                        success = await provisionFoodERPUser(task.payload.email, task.payload.name, task.payload.tenantId, task.payload.msaasRole, true);
                     } else if (task.type === "UPDATE_ROLE") {
                         success = await updateFoodERPRole(task.payload.tenantId, task.payload.userId, task.payload.msaasRole, true);
                     } else if (task.type === "DEPROVISION_TENANT") {

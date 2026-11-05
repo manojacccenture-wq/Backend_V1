@@ -75,14 +75,18 @@ export const deleteTenantCascade = async (tenantId) => {
 
     const allUserIds = [...new Set(memberships.map((m) => m.userId.toString()))];
 
-    // ── 2b. Capture user emails before deletion (for DemoRequest cleanup) ──
+    // ── 2b. Capture user emails before deletion (for DemoRequest + FoodERP cleanup) ──
     const userEmails = [];
+    const userEmailMap = new Map(); // userId → email mapping for FoodERP deprovision
     if (allUserIds.length > 0) {
       const usersWithEmail = await User.find({ _id: { $in: allUserIds.map(id => new mongoose.Types.ObjectId(id)) } })
         .select("email")
         .session(session)
         .lean();
       userEmails.push(...usersWithEmail.map(u => u.email).filter(Boolean));
+      for (const u of usersWithEmail) {
+        if (u.email) userEmailMap.set(u._id.toString(), u.email);
+      }
     }
 
     // ── 3. Determine exclusive users (no other memberships) ─────────────
@@ -185,7 +189,7 @@ export const deleteTenantCascade = async (tenantId) => {
     await session.commitTransaction();
 
     // ── Phase 2: Post-commit cleanup (non-critical) ────────────────────
-    await postCommitCleanup(tenantId, exclusiveUserIds, userEmails, summary);
+    await postCommitCleanup(tenantId, exclusiveUserIds, userEmails, userEmailMap, summary);
 
     return summary;
   } catch (error) {
@@ -200,7 +204,7 @@ export const deleteTenantCascade = async (tenantId) => {
  * Post-commit cleanup: Redis cache + shared DB settings.
  * These are non-critical — if they fail, the core deletion is already committed.
  */
-const postCommitCleanup = async (tenantId, exclusiveUserIds, userEmails, summary) => {
+const postCommitCleanup = async (tenantId, exclusiveUserIds, userEmails, userEmailMap, summary) => {
   try {
     // ── Redis cache cleanup ─────────────────────────────────────────────
     const redis = getRedis();
@@ -244,7 +248,9 @@ const postCommitCleanup = async (tenantId, exclusiveUserIds, userEmails, summary
     // FoodERP user & tenant deprovision
     if (exclusiveUserIds.length > 0) {
       for (const userId of exclusiveUserIds) {
-        await deprovisionFoodERPUser(tenantId, userId.toString());
+        const uid = userId.toString();
+        const email = userEmailMap.get(uid) || null;
+        await deprovisionFoodERPUser(tenantId, uid, email);
       }
     }
     // Only need to call this once per tenant, not in a loop!

@@ -159,7 +159,7 @@ export const createTenantWithAdmin = async ({
 
     // 🔥 PROVISION FOODERP USER (non-critical, best-effort)
     await provisionFoodERPTenant(tenant._id.toString(), tenant.name, email);
-    await provisionFoodERPUser(tenant._id.toString(), user._id.toString(), email, name, "Tenant Admin");
+    await provisionFoodERPUser(email, name, tenant._id.toString(), "Tenant Admin");
 
     return { tenant, user };
   } catch (error) {

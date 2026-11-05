@@ -1,4 +1,4 @@
-import { provisionFoodERPUser, deprovisionFoodERPUser } from "../../../../shared/services/fooderp/fooderpProvisioning.service.js";
+import { provisionFoodERPUser, deprovisionFoodERPUser, updateFoodERPRole } from "../../../../shared/services/fooderp/fooderpProvisioning.service.js";
 import { getUserModel } from "../models/user.model.js";
 import { getMembershipModel } from "../../membership/models/membership.model.js";
 import { hashPassword } from "../../../../shared/services/hashPassword/hash.service.js";
@@ -270,11 +270,24 @@ export const updateUser = async (userId, tenantId, data) => {
 
   // 2. Update Membership fields (e.g. businessRoleId)
   if (data.businessRoleId) {
+    const BusinessRole = getBusinessRoleModel();
+    const role = await BusinessRole.findOne({ _id: data.businessRoleId, tenantId });
+    if (!role) {
+      throw new Error("Invalid Business Role or Role does not belong to this tenant");
+    }
+
     await Membership.findOneAndUpdate(
       { userId, tenantId },
       { businessRoleId: data.businessRoleId },
       { new: true }
     );
+
+    // 🔥 Sync FoodERP role assignment if integration is configured (non-fatal)
+    try {
+      await updateFoodERPRole(tenantId.toString(), userId.toString(), role.name);
+    } catch (err) {
+      console.error(`[FoodERP] Role update sync failed for user ${userId}:`, err.message);
+    }
   }
 
   // 3. Update UserProduct assignments

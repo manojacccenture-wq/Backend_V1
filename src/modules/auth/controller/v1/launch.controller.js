@@ -33,6 +33,19 @@ export const getLaunchToken = asyncHandler(async (req, res) => {
   }
   const productObjectId = productDoc._id;
 
+  // ── Authoritative Subscription & Entitlement Enforcement ─────
+  if (tenantId) {
+    const { validateTenantProductEntitlement } = await import("../../../global/plans/services/subscription.service.js");
+    const entitlement = await validateTenantProductEntitlement(tenantId, productObjectId);
+    if (!entitlement.allowed) {
+      return res.status(403).json({
+        success: false,
+        code: entitlement.code || "SUBSCRIPTION_EXPIRED",
+        error: entitlement.reason || "Subscription access denied"
+      });
+    }
+  }
+
   let appRole = null;
   if (tenantId) {
     const userProduct = await UserProduct.findOne({ userId, tenantId, productId: productObjectId });
@@ -81,6 +94,19 @@ export const postValidateLaunchToken = asyncHandler(async (req, res) => {
 
   if (!payload) {
     return res.status(400).json({ error: "Token invalid, expired, or already used." });
+  }
+
+  // ── Authoritative Server-to-Server Subscription Re-verification ──
+  if (payload.tenantId) {
+    const { validateTenantProductEntitlement } = await import("../../../global/plans/services/subscription.service.js");
+    const entitlement = await validateTenantProductEntitlement(payload.tenantId, payload.productId);
+    if (!entitlement.allowed) {
+      return res.status(403).json({
+        isValid: false,
+        code: entitlement.code || "SUBSCRIPTION_EXPIRED",
+        error: entitlement.reason || "Tenant subscription has expired or is inactive."
+      });
+    }
   }
 
   res.status(200).json({

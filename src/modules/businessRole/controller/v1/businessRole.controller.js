@@ -12,7 +12,7 @@ import { getCapabilityModel } from "../../models/capability.model.js";
 // ─── BUSINESS ROLES ───────────────────────────────────────────────────────────
 
 export const listBusinessRoles = asyncHandler(async (req, res) => {
-  const tenantId = req.context?.tenantId;
+  const tenantId = req.context?.tenantId || (req.context?.isSuperAdmin ? req.query.tenantId : null);
   if (!tenantId) return res.status(400).json({ success: false, message: "Tenant context required" });
 
   const roles = await getBusinessRoles(tenantId);

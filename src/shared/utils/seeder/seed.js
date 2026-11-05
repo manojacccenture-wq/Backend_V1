@@ -311,7 +311,7 @@ export const seedData = async () => {
     code: "ANAS_KITCHEN",
     description: "Core restaurant management application",
     isActive: true,
-    url: process.env.FOODERP_URL || "https://fooderp.lhs.local",
+    url: process.env.FOODERP_URL || "https://fooderp.lhs.local/fooderp-dev",
     launchType: "redirect",
     isExternal: true
   });

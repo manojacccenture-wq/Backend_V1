@@ -175,7 +175,7 @@ export const approveDemoRequest = asyncHandler(async (req, res) => {
   if (!pTenantResult) {
     throw new Error("FoodERP Franchise Provisioning failed. Please ensure the FoodERP backend is reachable and healthy.");
   }
-  const pUserResult = await provisionFoodERPUser(result.tenant._id.toString(), result.user._id.toString(), request.workEmail, request.fullName, "Tenant Admin");
+  const pUserResult = await provisionFoodERPUser(request.workEmail, request.fullName, result.tenant._id.toString(), "Tenant Admin");
   if (!pUserResult) {
     throw new Error("FoodERP User Provisioning failed. Please ensure the FoodERP backend is reachable and healthy.");
   }

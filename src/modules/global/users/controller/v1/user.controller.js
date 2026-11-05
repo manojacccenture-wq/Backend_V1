@@ -7,7 +7,16 @@ export const createUser = async (req, res) => {
   const { email, roleId, businessRoleId, productIds, appRoles } = req.body; 
   let { password } = req.body;
   
-  const tenantId = req.context?.tenantId;
+  const targetTenantId = req.params.tenantId || req.context?.tenantId;
+
+  if (!targetTenantId) {
+    return res.status(400).json({ success: false, message: "Tenant context required" });
+  }
+
+  // Cross-tenant access protection: Non-superadmins can only create users in their own tenant
+  if (!req.context?.isSuperAdmin && req.context?.tenantId?.toString() !== targetTenantId?.toString()) {
+    return res.status(403).json({ success: false, message: "Forbidden: Cross-tenant operation" });
+  }
 
   // Generate a random password if the frontend omits it
   let isGeneratedPassword = false;
@@ -30,7 +39,7 @@ export const createUser = async (req, res) => {
   const user = await userService.createTenantUser(
     email,
     password,
-    tenantId,
+    targetTenantId,
     roleId || null,
     businessRoleId || null,
     productAssignments,
@@ -142,6 +151,11 @@ export const updateUser = async (req, res) => {
   const { tenantId, id } = req.params;
   const data = req.body;
 
+  // Cross-tenant access protection: Non-superadmins can only update users in their own tenant
+  if (!req.context?.isSuperAdmin && req.context?.tenantId?.toString() !== tenantId?.toString()) {
+    return res.status(403).json({ success: false, message: "Forbidden: Cross-tenant operation" });
+  }
+
   // Combine productIds and appRoles into productAssignments if provided
   if (data.productIds && Array.isArray(data.productIds)) {
     data.productAssignments = data.productIds.map((pid, index) => {
@@ -163,6 +177,11 @@ export const updateUser = async (req, res) => {
 
 export const deleteUser = async (req, res) => {
   const { tenantId, id } = req.params;
+
+  // Cross-tenant access protection: Non-superadmins can only delete users in their own tenant
+  if (!req.context?.isSuperAdmin && req.context?.tenantId?.toString() !== tenantId?.toString()) {
+    return res.status(403).json({ success: false, message: "Forbidden: Cross-tenant operation" });
+  }
 
   try {
     await userService.deleteTenantUser(id, tenantId);

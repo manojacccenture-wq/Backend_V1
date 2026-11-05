@@ -28,6 +28,11 @@ const cooldownKey = `auth:otp:cooldown:${user.email}:${user._id}`;
   // ✅ set cooldown (30 sec)
   await redis.set(cooldownKey, "1", { EX: 30 });
 
+  // 🔑 DEV / LOCAL LOGGING: Print OTP to backend console for easy developer testing
+  if (process.env.NODE_ENV !== "production") {
+    console.log(`\n🔑 [DEV AUTH OTP] ${user.email} -> OTP: ${otp}\n`);
+  }
+
   // 🔥 Optimization: Fire-and-forget email sending to prevent blocking the API response
   sendEmail({
     to: user.email,

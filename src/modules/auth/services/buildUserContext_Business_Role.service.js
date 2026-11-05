@@ -8,21 +8,30 @@ import { getRedis } from "../../../config/redis/redis.js";
  * Build a Tenant-Aware Security Context
  * 
  * Migrated to use Business Roles for direct capability mapping.
+ * Redis cache reads and writes are non-fatal to ensure high availability.
  */
 export const buildUserContext_Business_Role = async (userId, tenantId = null) => {
   const redis = getRedis();
 
-  // 1. CHECK TENANT-AWARE CACHE
+  // 1. CHECK TENANT-AWARE CACHE (non-fatal if Redis read fails)
   const cacheKey = `ctx:${userId}:${tenantId || "global"}`;
-  const cached = await redis.get(cacheKey);
-
-  if (cached) {
-    return JSON.parse(cached); // Fast return if cached
+  try {
+    if (redis) {
+      const cached = await redis.get(cacheKey);
+      if (cached) {
+        return JSON.parse(cached); // Fast return if cached
+      }
+    }
+  } catch (cacheErr) {
+    console.warn(`[buildUserContext_Business_Role] Cache read error for ${cacheKey}:`, cacheErr.message);
   }
 
   const Membership = getMembershipModel();
   const userObjectId = new mongoose.Types.ObjectId(userId);
-  const tenantObjectId = tenantId ? new mongoose.Types.ObjectId(tenantId) : null;
+  const tenantObjectId =
+    tenantId && mongoose.Types.ObjectId.isValid(tenantId)
+      ? new mongoose.Types.ObjectId(tenantId)
+      : null;
 
   const result = await Membership.aggregate([
     {
@@ -111,8 +120,14 @@ export const buildUserContext_Business_Role = async (userId, tenantId = null) =>
     membership.permissions = permissions;
     membership.isSuperAdmin = isSuperAdmin;
 
-    // Caches for 1 hour (3600 seconds)
-    await redis.set(cacheKey, JSON.stringify(membership), "EX", 3600);
+    // Caches for 1 hour (3600 seconds) - non-fatal if Redis write fails
+    try {
+      if (redis) {
+        await redis.set(cacheKey, JSON.stringify(membership), "EX", 3600);
+      }
+    } catch (cacheErr) {
+      console.warn(`[buildUserContext_Business_Role] Cache write error for ${cacheKey}:`, cacheErr.message);
+    }
   }
 
   return membership;
