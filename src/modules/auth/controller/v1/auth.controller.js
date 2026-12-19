@@ -70,7 +70,15 @@ export const verifyLoginMFA = asyncHandler(async (req, res) => {
   const { userId, type } = req.user;
 
   if (!userId || !type) {
-    throw new Error("Invalid token");
+    const err = new Error("Invalid token");
+    err.statusCode = 401;
+    throw err;
+  }
+
+  if (!token || String(token).trim() === "") {
+    const err = new Error("Verification code is required");
+    err.statusCode = 400;
+    throw err;
   }
 
   //  STEP 1: verify user
@@ -104,8 +112,14 @@ export const verifyLoginMFA = asyncHandler(async (req, res) => {
 
   setAuthCookie(res, accessToken, refreshToken);
 
-  res.clearCookie("token");
-  res.clearCookie("mfaSetupToken");
+  const isProd = process.env.NODE_ENV === "production";
+  const tempCookieOpts = {
+    httpOnly: true,
+    secure: isProd,
+    sameSite: isProd ? "none" : "lax",
+  };
+  res.clearCookie("token", tempCookieOpts);
+  res.clearCookie("mfaSetupToken", tempCookieOpts);
 
   res.json({
     msg: "Login successful",

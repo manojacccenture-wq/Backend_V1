@@ -2,12 +2,12 @@
 import jwt from "jsonwebtoken"
 import speakeasy from "speakeasy";
 import QRCode from "qrcode";
-import { getRedis } from "../../../config/redis/redis.js";
+import { requireRedis } from "../../../config/redis/redis.js";
 
 
 export const generateMFA = async (userId, email) => {
   
-   const redis = getRedis();
+   const redis = requireRedis();
 
 
   const secret = speakeasy.generateSecret({

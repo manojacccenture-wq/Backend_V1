@@ -6,7 +6,8 @@ export const generateTempToken = (userId, type, email) => {
   return jwt.sign(
     { userId,  type, email },
     process.env.JWT_SECRET,
-    { expiresIn: "2m" }
+    // Match Redis auth:session / auth:otp TTL (300s) and temp cookie maxAge (5m)
+    { expiresIn: "5m" }
   );
 };
 
