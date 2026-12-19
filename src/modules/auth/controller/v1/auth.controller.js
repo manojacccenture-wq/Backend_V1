@@ -5,7 +5,7 @@ import { generateMFA } from "../../services/enableMfa.service.js";
 import { verifyMFASetupService } from "../../services/verifyMFASetup.service.js";
 import { verifyLoginService } from "../../services/verifyAuth.service.js";
 import { generateAccessToken, generateRefreshToken, hashToken } from "../../authUtils/token.utils.js";
-import { clearAuthCookie, setAuthCookie, setMfaSetupCookie, setTempAuthCookie } from "../../../../shared/utils/cookies/cookie.util.js";
+import { clearAuthCookie, clearTempAuthCookies, setAuthCookie, setMfaSetupCookie, setTempAuthCookie } from "../../../../shared/utils/cookies/cookie.util.js";
 
 import { getRedis, requireRedis } from "../../../../config/redis/redis.js";
 import { refreshTokenService } from "../../services/refresh.service.js";
@@ -111,15 +111,7 @@ export const verifyLoginMFA = asyncHandler(async (req, res) => {
   );
 
   setAuthCookie(res, accessToken, refreshToken);
-
-  const isProd = process.env.NODE_ENV === "production";
-  const tempCookieOpts = {
-    httpOnly: true,
-    secure: isProd,
-    sameSite: isProd ? "none" : "lax",
-  };
-  res.clearCookie("token", tempCookieOpts);
-  res.clearCookie("mfaSetupToken", tempCookieOpts);
+  clearTempAuthCookies(res);
 
   res.json({
     msg: "Login successful",
