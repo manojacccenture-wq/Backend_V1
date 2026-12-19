@@ -4,22 +4,35 @@ export const getFoodErpRoles = async (req, res, next) => {
   const redis = getRedis();
   const cacheKey = "fooderp:operational-roles";
 
-  // Try fetching from cache first
-  const cachedRoles = await redis.get(cacheKey);
-  if (cachedRoles) {
-    return res.json(JSON.parse(cachedRoles));
+  // Try fetching from cache first (non-fatal if Redis is unavailable)
+  try {
+    if (redis?.isOpen) {
+      const cachedRoles = await redis.get(cacheKey);
+      if (cachedRoles) {
+        return res.json(JSON.parse(cachedRoles));
+      }
+    }
+  } catch (cacheErr) {
+    console.warn("[Integration] Redis cache read warning:", cacheErr.message);
   }
 
-  const url = process.env.FOODERP_BACKEND_URL;
-  if (!url) {
+  const rawUrl = (process.env.FOODERP_BACKEND_URL || "").trim();
+  if (!rawUrl) {
     return res.status(500).json({ message: "FoodERP Backend URL is not configured." });
+  }
+  const url = rawUrl.replace(/\/+$/, "");
+
+  const internalApiKey = (process.env.INTERNAL_API_KEY || "").trim();
+  if (!internalApiKey) {
+    console.error("[Integration] INTERNAL_API_KEY is missing in environment configuration.");
+    return res.status(502).json({ message: "Integration authorization failed." });
   }
 
   try {
     const fetchOptions = {
       method: 'GET',
       headers: {
-        "x-internal-api-key": process.env.INTERNAL_API_KEY || "",
+        "x-internal-api-key": internalApiKey,
       }
     };
 
@@ -39,6 +52,10 @@ export const getFoodErpRoles = async (req, res, next) => {
     if (!response.ok) {
        const status = response.status;
        if (status === 401 || status === 403) {
+           console.error("[Integration] Upstream FoodERP rejected authorization:", {
+             status,
+             endpoint: `${url}/api/sso/operational-roles`,
+           });
            return res.status(502).json({ message: "Integration authorization failed." });
        }
        throw new Error(`Integration returned status ${status}`);
@@ -46,10 +63,16 @@ export const getFoodErpRoles = async (req, res, next) => {
 
     const roles = await response.json();
 
-    // Cache the successful response for 1 hour
-    await redis.set(cacheKey, JSON.stringify(roles), {
-      EX: 3600, // 1 hour
-    });
+    // Cache the successful response for 1 hour (non-fatal if Redis is unavailable)
+    try {
+      if (redis?.isOpen) {
+        await redis.set(cacheKey, JSON.stringify(roles), {
+          EX: 3600, // 1 hour
+        });
+      }
+    } catch (cacheErr) {
+      console.warn("[Integration] Redis cache write warning:", cacheErr.message);
+    }
 
     return res.json(roles);
   } catch (error) {
