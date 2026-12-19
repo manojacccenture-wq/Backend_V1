@@ -2,12 +2,22 @@ import { getUserModel } from "../../global/users/models/user.model.js";
 import { verifyPassword } from "../../../shared/services/hashPassword/hash.service.js";
 import { generateEmailOtp } from "./otp.service.js";
 import { generateTempToken } from "../authUtils/token.utils.js";
-import { getRedis } from "../../../config/redis/redis.js";
+import { requireRedis } from "../../../config/redis/redis.js";
+
+const createHttpError = (message, statusCode) => {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+};
 
 export const loginService = async (email, password) => {
+  if (!email || !password) {
+    throw createHttpError("Email and password are required", 400);
+  }
+
   const User = getUserModel();
 
-  const redis = getRedis();
+  const redis = requireRedis();
 
 
   //  check if session already exists
@@ -34,10 +44,10 @@ export const loginService = async (email, password) => {
   const user = await User.findOne({ email }).select("_id password email mfaEnabled mfaSecret isFirstTimeLogin")
 
 
-  if (!user) throw new Error("Invalid email");
+  if (!user) throw createHttpError("Invalid email or password", 401);
 
   const isMatch = await verifyPassword(user.password, password);
-  if (!isMatch) throw new Error("Invalid password");
+  if (!isMatch) throw createHttpError("Invalid email or password", 401);
 
   // =========================
   // MFA FLOW

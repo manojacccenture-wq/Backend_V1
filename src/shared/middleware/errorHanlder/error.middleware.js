@@ -36,6 +36,20 @@ export const errorMiddleware = (err, req, res, next) => {
     message = "Invalid ID format";
   }
 
+  // Log unexpected server errors and service unavailability without leaking
+  // request bodies, passwords, tokens, or cookies.
+  if (statusCode >= 500) {
+    console.error("[HTTP Error]", JSON.stringify({
+      method: req.method,
+      path: req.originalUrl || req.url,
+      statusCode,
+      code: err.code || null,
+      name: err.name || "Error",
+      message: err.message || "Internal server error",
+      stack: err.stack,
+    }));
+  }
+
   // 🔒 PROD safe response
   if (isProd && statusCode === 500) {
     message = "Internal server error";

@@ -2,7 +2,13 @@ import jwt from "jsonwebtoken";
 import crypto from "crypto";
 
 import { generateAccessToken, generateRefreshToken, hashToken } from "../authUtils/token.utils.js";
-import { getRedis } from "../../../config/redis/redis.js";
+import { requireRedis } from "../../../config/redis/redis.js";
+
+const createHttpError = (message, statusCode) => {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+};
 
 export const generateSessionId = () => {
   return crypto.randomBytes(32).toString("hex"); // 64-char secure id
@@ -11,21 +17,21 @@ export const generateSessionId = () => {
 export const refreshTokenService = async (token) => {
 
   if (!token) {
-    throw new Error("No refresh token");
+    throw createHttpError("No refresh token", 401);
   }
 
   const decoded = jwt.verify(token, process.env.JWT_REFRESH_SECRET);
   
 
   if (decoded.type !== "refresh") {
-    throw new Error("Invalid token type");
+    throw createHttpError("Invalid token type", 401);
   }
 
   
   
   const { userId, sessionId } = decoded;
 
-  const redis = getRedis();
+  const redis = requireRedis();
   const key = `refresh:${userId}:${sessionId}`;
   
 
@@ -50,7 +56,7 @@ export const refreshTokenService = async (token) => {
     // 🔐 Validate token
     if (session.token !== hashToken(token)) {
       // await redis.del(key);
-      throw new Error("Token reuse detected");
+      throw createHttpError("Token reuse detected", 401);
     }
   }
 

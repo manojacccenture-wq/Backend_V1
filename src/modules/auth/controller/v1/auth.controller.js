@@ -7,7 +7,7 @@ import { verifyLoginService } from "../../services/verifyAuth.service.js";
 import { generateAccessToken, generateRefreshToken, hashToken } from "../../authUtils/token.utils.js";
 import { clearAuthCookie, setAuthCookie, setMfaSetupCookie, setTempAuthCookie } from "../../../../shared/utils/cookies/cookie.util.js";
 
-import { getRedis } from "../../../../config/redis/redis.js";
+import { getRedis, requireRedis } from "../../../../config/redis/redis.js";
 import { refreshTokenService } from "../../services/refresh.service.js";
 import { asyncHandler } from "../../../../shared/utils/asyncHandler/asyncHandler.js";
 import { getMembershipModel } from "../../../global/membership/models/membership.model.js";
@@ -81,7 +81,7 @@ export const verifyLoginMFA = asyncHandler(async (req, res) => {
   // const context = await buildUserContext(user._id); // FOr I am roles
   const context=await buildUserContext_Business_Role(user._id); // For I am roles
 
-  const redis = getRedis();
+  const redis = requireRedis();
   const sessionId = generateSessionId();
   
 
@@ -153,14 +153,15 @@ export const logout = asyncHandler(async (req, res) => {
       const decoded = jwt.verify(token, process.env.JWT_REFRESH_SECRET);
       const redis = getRedis();
 
-      // 🔥 FIX: Use req.user.email instead of the undefined 'email' variable
-      if (req.user && req.user.email) {
-        await redis.del(`auth:email:${req.user.email}`);
-      }
+      if (redis?.isOpen) {
+        if (req.user && req.user.email) {
+          await redis.del(`auth:email:${req.user.email}`);
+        }
 
-      // Delete other session keys
-      await redis.del(`auth:session:${decoded.userId}`);
-      await redis.del(`refresh:${decoded.userId}:${decoded.sessionId}`);
+        // Delete other session keys
+        await redis.del(`auth:session:${decoded.userId}`);
+        await redis.del(`refresh:${decoded.userId}:${decoded.sessionId}`);
+      }
 
     } catch (err) {
 
@@ -176,7 +177,7 @@ export const logout = asyncHandler(async (req, res) => {
 
 export const getUserSessions = asyncHandler(async (req, res) => {
   const userId = req.user.userId;
-  const redis = getRedis();
+  const redis = requireRedis();
 
   const keys = await redis.keys(`refresh:${userId}:*`);
 
@@ -311,11 +312,13 @@ export const resetMyMfa = asyncHandler(async (req, res) => {
       const decoded = jwt.verify(token, process.env.JWT_REFRESH_SECRET);
       const redis = getRedis();
 
-      if (req.user && req.user.email) {
-        await redis.del(`auth:email:${req.user.email}`);
+      if (redis?.isOpen) {
+        if (req.user && req.user.email) {
+          await redis.del(`auth:email:${req.user.email}`);
+        }
+        await redis.del(`auth:session:${decoded.userId}`);
+        await redis.del(`refresh:${decoded.userId}:${decoded.sessionId}`);
       }
-      await redis.del(`auth:session:${decoded.userId}`);
-      await redis.del(`refresh:${decoded.userId}:${decoded.sessionId}`);
     } catch (err) {}
   }
   clearAuthCookie(res);

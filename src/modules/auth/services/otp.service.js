@@ -33,15 +33,24 @@ const cooldownKey = `auth:otp:cooldown:${user.email}:${user._id}`;
     console.log(`\n🔑 [DEV AUTH OTP] ${user.email} -> OTP: ${otp}\n`);
   }
 
-  // 🔥 Optimization: Fire-and-forget email sending to prevent blocking the API response
-  sendEmail({
-    to: user.email,
-    subject: "Your OTP",
-    html: `<b>${otp}</b>`,
-  }).catch((error) => {
-    // Log the error but do not crash the login request
-    console.error(`[Email Failed] Failed to send OTP to ${user.email}:`, error);
-  });
+  // Await email send before returning so Vercel serverless does not freeze the
+  // container mid-SMTP handshake. Errors are logged without failing login.
+  try {
+    await sendEmail({
+      to: user.email,
+      subject: "Your OTP",
+      html: `<b>${otp}</b>`,
+      operation: "auth_email_otp",
+    });
+  } catch (error) {
+    console.error(`[Email Failed] Failed to send OTP to ${user.email}:`, {
+      operation: "auth_email_otp",
+      code: error?.code || null,
+      command: error?.command || null,
+      responseCode: error?.responseCode || null,
+      message: error?.message || String(error),
+    });
+  }
 
   return otp;
 };

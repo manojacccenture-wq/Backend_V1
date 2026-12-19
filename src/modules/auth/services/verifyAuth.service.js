@@ -1,13 +1,19 @@
 import speakeasy from "speakeasy";
-import { getRedis } from "../../../config/redis/redis.js";
+import { requireRedis } from "../../../config/redis/redis.js";
 import crypto from "crypto";
+
+const createHttpError = (message, statusCode) => {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+};
 
 
 export const verifyLoginService = async (userId, otp, type) => {
   
 
 
-  const redis = getRedis();
+  const redis = requireRedis();
 
 
   
@@ -20,7 +26,7 @@ export const verifyLoginService = async (userId, otp, type) => {
   
 
   if (!sessionData) {
-    throw new Error("Session expired. Please login again.");
+    throw createHttpError("Session expired. Please login again.", 401);
   }
 
 
@@ -28,7 +34,7 @@ export const verifyLoginService = async (userId, otp, type) => {
   // 🚨 VALIDATE TYPE FROM SESSION
   
   if (session.type !== type) {
-    throw new Error("Invalid authentication flow");
+    throw createHttpError("Invalid authentication flow", 400);
   }
 
   // =========================
@@ -42,7 +48,7 @@ export const verifyLoginService = async (userId, otp, type) => {
        const User = getUserModel();
        const userDoc = await User.findById(userId).select("backupCodes");
        if (!userDoc || !userDoc.backupCodes || userDoc.backupCodes.length === 0) {
-         throw new Error("No backup codes available");
+         throw createHttpError("No backup codes available", 400);
        }
 
        let matchedHash = null;
@@ -55,7 +61,7 @@ export const verifyLoginService = async (userId, otp, type) => {
        }
 
        if (!matchedHash) {
-         throw new Error("Invalid backup code");
+         throw createHttpError("Invalid backup code", 401);
        }
 
        // Invalidate the code immediately
@@ -77,7 +83,7 @@ export const verifyLoginService = async (userId, otp, type) => {
          window: 1, // allow 30s before or after
        });
        
-       if (!verified) throw new Error("Invalid OTP");
+       if (!verified) throw createHttpError("Invalid OTP", 401);
     }
   }
 
@@ -85,8 +91,6 @@ export const verifyLoginService = async (userId, otp, type) => {
   // EMAIL OTP
   // =========================
   else if (type === "email_otp") {
-    const redis = getRedis();
-
     const key = `auth:otp:${session.email}:${userId}`;
 
     const storedOtp = await redis.get(key);
@@ -95,7 +99,7 @@ export const verifyLoginService = async (userId, otp, type) => {
 
 
     if (!storedOtp) {
-      throw new Error("OTP expired or not found");
+      throw createHttpError("OTP expired or not found", 401);
     }
 
     const hashedInput = crypto
@@ -104,7 +108,7 @@ export const verifyLoginService = async (userId, otp, type) => {
       .digest("hex");
 
     if (storedOtp !== hashedInput) {
-      throw new Error("Invalid OTP");
+      throw createHttpError("Invalid OTP", 401);
     }
 
     // ✅ delete after success
@@ -112,7 +116,7 @@ export const verifyLoginService = async (userId, otp, type) => {
   }
 
   else {
-    throw new Error("Invalid token type");
+    throw createHttpError("Invalid token type", 400);
   }
 
   // ✅ CLEANUP: Destroy BOTH session keys after successful login

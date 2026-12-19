@@ -55,8 +55,19 @@ export const handleDemoRequest = asyncHandler(async (req, res) => {
   // Save the document
   await newDemoRequest.save();
 
-  // Fire and forget email notifications via Service Layer
-  sendDemoRequestNotifications(newDemoRequest);
+  // Await email notifications before responding so Vercel serverless does not
+  // freeze the execution container mid-SMTP handshake. Failures are logged and
+  // do not prevent demo request creation from succeeding.
+  try {
+    await sendDemoRequestNotifications(newDemoRequest);
+  } catch (err) {
+    console.error("Critical error in email dispatch process:", {
+      operation: "demo_request_notifications",
+      code: err?.code || null,
+      command: err?.command || null,
+      message: err?.message || String(err),
+    });
+  }
 
   // Return a 201 JSend response
   res.status(201).json({

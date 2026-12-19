@@ -15,32 +15,55 @@ const generateSuperAdminHtml = ({ fullName, companyName, workEmail, phoneNumber,
   <p><strong>Use Case:</strong> ${useCase || "N/A"}</p>
 `;
 
-export const sendDemoRequestNotifications = (demoData) => {
+export const sendDemoRequestNotifications = async (demoData) => {
   const { fullName, workEmail } = demoData;
+  const superAdminEmail =
+    process.env.SUPERADMIN_EMAIL || "manojacccenture@gmail.com";
 
-  Promise.allSettled([
-    sendEmail({
-      to: workEmail,
-      subject: "Request Received - MSaaS Demo",
-      html: generateRequesterHtml(fullName),
-    }),
-    sendEmail({
-      to: "manojacccenture@gmail.com",
-      subject: "New Lead - MSaaS Demo Request",
-      html: generateSuperAdminHtml(demoData),
-    }),
-  ]).then((results) => {
-    results.forEach((result, index) => {
-      if (result.status === "rejected") {
-        console.error(
-          `Email dispatch failed for ${index === 0 ? "requester" : "SuperAdmin"}:`,
-          result.reason
-        );
-      }
-    });
-  }).catch((err) => {
-    console.error("Critical error in email dispatch process:", err);
+  const notifications = [
+    {
+      target: "requester",
+      payload: {
+        to: workEmail,
+        subject: "Request Received - MSaaS Demo",
+        html: generateRequesterHtml(fullName),
+        operation: "demo_request_requester",
+      },
+    },
+    {
+      target: "SuperAdmin",
+      payload: {
+        to: superAdminEmail,
+        subject: "New Lead - MSaaS Demo Request",
+        html: generateSuperAdminHtml(demoData),
+        operation: "demo_request_superadmin",
+      },
+    },
+  ];
+
+  // Run both notifications independently so one failure never blocks the other.
+  const results = await Promise.allSettled(
+    notifications.map(({ payload }) => sendEmail(payload))
+  );
+
+  results.forEach((result, index) => {
+    if (result.status === "rejected") {
+      const target = notifications[index].target;
+      const err = result.reason;
+      console.error(
+        `Email dispatch failed for ${target}:`,
+        {
+          operation: notifications[index].payload.operation,
+          code: err?.code || null,
+          command: err?.command || null,
+          responseCode: err?.responseCode || null,
+          message: err?.message || String(err),
+        }
+      );
+    }
   });
+
+  return results;
 };
 
 
@@ -106,5 +129,7 @@ export const sendTrialActivation = async ({
       email,
       password,
     }),
+
+    operation: "trial_activation",
   });
 };
