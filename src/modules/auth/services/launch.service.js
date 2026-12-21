@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { getRedis } from "../../../config/redis/redis.js";
+import { requireRedis } from "../../../config/redis/redis.js";
 
 const TOKEN_PREFIX = "launch_token:";
 const TOKEN_TTL_SECONDS = 60;
@@ -11,7 +11,7 @@ const TOKEN_TTL_SECONDS = 60;
  */
 export const generateLaunchToken = async (payload) => {
   const token = crypto.randomBytes(32).toString("hex");
-  const redis = getRedis();
+  const redis = requireRedis();
   
   const tokenPayload = {
     ...payload,
@@ -33,19 +33,15 @@ export const generateLaunchToken = async (payload) => {
  * @returns {Object|null} The payload if valid, or null if invalid/expired
  */
 export const validateLaunchToken = async (token) => {
-  const redis = getRedis();
+  const redis = requireRedis();
   const key = `${TOKEN_PREFIX}${token}`;
 
-  // Atomic operation is best, but GET followed by DEL is standard if not using lua scripts.
-  // We can use a multi block to guarantee atomicity, or simply GET then DEL.
-  const payloadString = await redis.get(key);
+  // Atomic GETDEL guarantees single-use even under concurrent exchange requests.
+  const payloadString = await redis.getDel(key);
 
   if (!payloadString) {
     return null;
   }
-
-  // Delete the token immediately to ensure single-use (Replay protection)
-  await redis.del(key);
 
   try {
     return JSON.parse(payloadString);

@@ -80,7 +80,11 @@ export const postValidateLaunchToken = asyncHandler(async (req, res) => {
   const apiKey = req.headers["x-internal-api-key"];
   const internalKey = process.env.INTERNAL_API_KEY;
 
-  if (!apiKey || apiKey !== internalKey) {
+  if (!internalKey || !apiKey || apiKey !== internalKey) {
+    console.warn("[SSO validate-launch-token] Rejected: invalid internal API key", {
+      hasInternalKey: Boolean(internalKey),
+      hasApiKeyHeader: Boolean(apiKey),
+    });
     return res.status(401).json({ error: "Unauthorized access. Invalid internal API key." });
   }
 
@@ -93,6 +97,7 @@ export const postValidateLaunchToken = asyncHandler(async (req, res) => {
   const payload = await validateLaunchToken(token);
 
   if (!payload) {
+    console.warn("[SSO validate-launch-token] Token invalid, expired, or already used");
     return res.status(400).json({ error: "Token invalid, expired, or already used." });
   }
 
