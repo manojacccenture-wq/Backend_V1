@@ -62,6 +62,10 @@ export const createTenantService = async ({
   roleId = null,
   businessRoleId = null,
   dataMode = "shared",
+  subscriptionSource = "DEMO_TRIAL",
+  sourceId = null,
+  assignedBy = null,
+  isTrial = true,
 }) => {
   
   
@@ -146,8 +150,13 @@ export const createTenantService = async ({
       { session }
     );
 
-    // 🔥 6. INITIALIZE BILLING / SUBSCRIPTION
-    await initializeTenantBilling(tenantId, session);
+    // 6. INITIALIZE BILLING / SUBSCRIPTION (explicit lifecycle source & ID reference)
+    await initializeTenantBilling(tenantId, session, {
+      subscriptionSource,
+      sourceId,
+      assignedBy,
+      isTrial,
+    });
 
     await session.commitTransaction();
     session.endSession();

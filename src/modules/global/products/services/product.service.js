@@ -86,6 +86,35 @@ export const invalidateUserTenantContextCache = async (userId, tenantId) => {
   }
 };
 
+/**
+ * Invalidates all cached user security contexts for a specific tenant
+ * (`ctx:*:${tenantId}`) using non-blocking Redis SCAN.
+ */
+export const invalidateTenantContextCaches = async (tenantId) => {
+  try {
+    const redis = getRedis();
+    if (!redis?.isOpen || !tenantId) return 0;
+
+    const pattern = `ctx:*:${tenantId}`;
+    const keysToDelete = [];
+
+    for await (const batch of redis.scanIterator({ MATCH: pattern, COUNT: 100 })) {
+      if (Array.isArray(batch)) {
+        keysToDelete.push(...batch);
+      } else if (batch) {
+        keysToDelete.push(batch);
+      }
+    }
+
+    if (keysToDelete.length === 0) return 0;
+    await redis.del(keysToDelete);
+    return keysToDelete.length;
+  } catch (err) {
+    console.warn(`[Products] Redis tenant context invalidation warning (${tenantId}):`, err.message);
+    return 0;
+  }
+};
+
 export const listActiveProducts = async () => {
   const Product = getProductModel();
   const docs = await Product.find({ isActive: true })

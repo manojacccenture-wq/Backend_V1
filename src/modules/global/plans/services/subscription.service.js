@@ -13,6 +13,7 @@ export const isSubscriptionActive = (subscription) => {
   const now = new Date();
 
   if (subscription.status === "active") {
+    // MANUAL active subscriptions never auto-expire unless an explicit endDate is set
     if (subscription.endDate && now > new Date(subscription.endDate)) {
       return false;
     }
@@ -20,6 +21,10 @@ export const isSubscriptionActive = (subscription) => {
   }
 
   if (subscription.status === "trial") {
+    // Safety guard: MANUAL tenants never expire via trial logic
+    if (subscription.subscriptionSource === "MANUAL") {
+      return true;
+    }
     if (subscription.trialEndsAt && now >= new Date(subscription.trialEndsAt)) {
       return false;
     }
@@ -39,7 +44,11 @@ export const resolveTenantSubscription = async (tenantId) => {
   let subscription = await TenantSubscription.findOne({ tenantId }).populate("planId");
 
   if (!subscription) {
-    await initializeTenantBilling(tenantId, null, false);
+    // Legacy/missing subscription fallback: do NOT invent a DEMO_TRIAL or fake sourceId
+    await initializeTenantBilling(tenantId, null, {
+      subscriptionSource: null,
+      isTrial: false,
+    });
     subscription = await TenantSubscription.findOne({ tenantId }).populate("planId");
   }
 
@@ -48,11 +57,20 @@ export const resolveTenantSubscription = async (tenantId) => {
   const now = new Date();
   let needsSave = false;
 
-  // Auto-transition expired trials to 'expired'
-  if (subscription.status === "trial" && subscription.trialEndsAt && now >= new Date(subscription.trialEndsAt)) {
+  // Auto-transition expired trials (never auto-expire MANUAL subscriptions)
+  if (
+    subscription.status === "trial" &&
+    subscription.subscriptionSource !== "MANUAL" &&
+    subscription.trialEndsAt &&
+    now >= new Date(subscription.trialEndsAt)
+  ) {
     subscription.status = "expired";
     needsSave = true;
-  } else if (subscription.status === "active" && subscription.endDate && now > new Date(subscription.endDate)) {
+  } else if (
+    subscription.status === "active" &&
+    subscription.endDate &&
+    now > new Date(subscription.endDate)
+  ) {
     subscription.status = "expired";
     needsSave = true;
   }
@@ -115,46 +133,116 @@ export const validateTenantProductEntitlement = async (tenantId, productId) => {
   };
 };
 
-export const assignPlanToTenant = async ({ tenantId, planId, assignedBy = null, isTrial = false, trialDays = 14 }, session = null) => {
+const resolveServerSourceModel = (subscriptionSource, sourceId) => {
+  if (subscriptionSource === "DEMO_TRIAL") {
+    if (!sourceId) {
+      const err = new Error(
+        "DEMO_TRIAL subscriptions require a valid originating DemoRequest sourceId."
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+    return { sourceModel: "DemoRequest", sourceId };
+  }
+  if (subscriptionSource === "MANUAL") {
+    return { sourceModel: null, sourceId: null };
+  }
+  if (subscriptionSource === "PAID") {
+    // No PaymentTransaction/Order collection exists yet; never invent fake IDs.
+    return { sourceModel: null, sourceId: null };
+  }
+  if (subscriptionSource === null || subscriptionSource === undefined) {
+    return { sourceModel: null, sourceId: null };
+  }
+  const err = new Error(`Unsupported subscriptionSource "${subscriptionSource}".`);
+  err.statusCode = 400;
+  throw err;
+};
+
+export const assignPlanToTenant = async (
+  {
+    tenantId,
+    planId,
+    assignedBy = null,
+    isTrial = false,
+    trialDays = 14,
+    endDate = null,
+    subscriptionSource = null,
+    sourceId = null,
+  },
+  session = null
+) => {
   const TenantSubscription = getTenantSubscriptionModel();
   const Plan = getPlanModel();
 
   const plan = await Plan.findById(planId).session(session);
   if (!plan) throw new Error("Plan not found");
 
+  const resolvedSource = resolveServerSourceModel(subscriptionSource, sourceId);
+
   const now = new Date();
   let trialEndsAt = null;
+  let resolvedEndDate = endDate ? new Date(endDate) : null;
   let status = "active";
 
-  if (isTrial) {
-    trialEndsAt = new Date(now.getTime() + (trialDays || plan.trialDays) * 24 * 60 * 60 * 1000);
+  if (isTrial && subscriptionSource !== "MANUAL") {
+    const days = trialDays || plan.trialDays || 14;
+    trialEndsAt = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
     status = "trial";
+    resolvedEndDate = null;
   }
 
-  // Upsert subscription
+  // Upsert subscription with explicit endDate/trialEndsAt and ID-based origin
   const subscription = await TenantSubscription.findOneAndUpdate(
     { tenantId },
     {
-      planId,
-      status,
-      startDate: now,
-      trialEndsAt,
-      assignedBy,
+      $set: {
+        planId,
+        status,
+        startDate: now,
+        endDate: resolvedEndDate,
+        trialEndsAt,
+        assignedBy,
+        subscriptionSource: subscriptionSource ?? null,
+        sourceModel: resolvedSource.sourceModel,
+        sourceId: resolvedSource.sourceId,
+      },
     },
-    { new: true, upsert: true, session }
+    { new: true, upsert: true, runValidators: true, session }
   );
 
   return subscription;
 };
 
-export const initializeTenantBilling = async (tenantId, session = null, isTrial = true) => {
+export const initializeTenantBilling = async (
+  tenantId,
+  session = null,
+  optionsOrIsTrial = true
+) => {
   const defaultPlan = await ensureDefaultTrialPlan();
-  return await assignPlanToTenant({
-    tenantId,
-    planId: defaultPlan._id,
-    isTrial,
-    trialDays: isTrial ? defaultPlan.trialDays : 0
-  }, session);
+
+  // Backward-compatible signature: accepts either boolean or options object
+  const opts =
+    typeof optionsOrIsTrial === "object" && optionsOrIsTrial !== null
+      ? optionsOrIsTrial
+      : { isTrial: Boolean(optionsOrIsTrial), subscriptionSource: null };
+
+  const isTrial = Boolean(opts.isTrial);
+  const subscriptionSource = opts.subscriptionSource ?? null;
+
+  return await assignPlanToTenant(
+    {
+      tenantId,
+      planId: defaultPlan._id,
+      assignedBy: opts.assignedBy ?? null,
+      isTrial,
+      trialDays: isTrial ? (opts.trialDays ?? defaultPlan.trialDays) : 0,
+      endDate: opts.endDate ?? null,
+      subscriptionSource,
+      sourceId: opts.sourceId ?? null,
+    },
+    session
+  );
 };
 
 export const getTenantSubscription = async (tenantId) => {

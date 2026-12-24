@@ -4,10 +4,20 @@ import { assignPlanToTenant, getTenantSubscription } from "../../services/subscr
 import { syncTenantUsage } from "../../services/usage.service.js";
 
 export const assignSubscriptionController = asyncHandler(async (req, res) => {
-  const { tenantId, planId, isTrial, trialDays } = req.body;
+  const { tenantId, planId, isTrial = false, trialDays, endDate = null } = req.body;
   
   if (!tenantId || !planId) {
-    throw new Error("tenantId and planId are required");
+    const err = new Error("tenantId and planId are required");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (isTrial) {
+    const err = new Error(
+      "DEMO_TRIAL subscriptions can only be created through Demo Request approval with a valid DemoRequest ID."
+    );
+    err.statusCode = 400;
+    throw err;
   }
 
   const assignedBy = req.user.userId;
@@ -16,8 +26,11 @@ export const assignSubscriptionController = asyncHandler(async (req, res) => {
     tenantId,
     planId,
     assignedBy,
-    isTrial,
-    trialDays
+    isTrial: false,
+    trialDays: 0,
+    endDate,
+    subscriptionSource: "PAID",
+    sourceId: null,
   });
 
   res.status(200).json({

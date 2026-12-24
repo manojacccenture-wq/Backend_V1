@@ -252,7 +252,7 @@ export const getTenantUsers = async ({ tenantId, page = 1, limit = 10 }) => {
   ]);
 
   const UserProduct = getUserProductModel();
-  const userProducts = await UserProduct.find({ tenantId }).lean();
+  const userProducts = await UserProduct.find({ tenantId, isActive: true }).lean();
 
   const mappedMembers = members.map(m => {
     const userProductsForUser = userProducts.filter(up => up.userId.toString() === m.userId._id.toString());
@@ -311,44 +311,54 @@ export const updateUser = async (userId, tenantId, data) => {
     }
   }
 
-  // 3. Update UserProduct assignments
+  // 3. Update UserProduct assignments (soft-toggle to preserve historical rows & appRoles)
   if (data.productAssignments !== undefined || data.productIds !== undefined) {
     const assignments = data.productAssignments || data.productIds;
     const UserProduct = getUserProductModel();
     const TenantProduct = getTenantProductModel();
-    
-    // Clear existing assignments for this user in this tenant
-    await UserProduct.deleteMany({ userId, tenantId });
-    
-    if (assignments.length > 0) {
-      const isOldFormat = typeof assignments[0] === 'string';
-      const productIds = isOldFormat ? assignments : assignments.map(p => p.productId);
 
-      // Validate that these products are actually enabled for the tenant
-      const validTenantProducts = await TenantProduct.find({
-        tenantId,
-        productId: { $in: productIds },
-        isEnabled: true,
-      });
+    const enabledTenantProducts = await TenantProduct.find({
+      tenantId,
+      isEnabled: true,
+    })
+      .select("productId")
+      .lean();
+    const enabledProductIdSet = new Set(
+      enabledTenantProducts.map((tp) => tp.productId.toString())
+    );
 
-      if (validTenantProducts.length !== productIds.length) {
+    const normalizedAssignments = (assignments || []).map((assignment) => {
+      const pId = typeof assignment === "string" ? assignment : assignment.productId;
+      const appRole = typeof assignment === "string" ? null : (assignment.appRole || null);
+      return { productId: pId.toString(), appRole };
+    });
+
+    // Validate all requested products are enabled for this tenant
+    for (const item of normalizedAssignments) {
+      if (!enabledProductIdSet.has(item.productId)) {
         throw new Error("One or more invalid products for this workspace");
       }
+    }
 
-      const userProductsToInsert = assignments.map((assignment) => {
-        const pId = typeof assignment === 'string' ? assignment : assignment.productId;
-        const appRole = typeof assignment === 'string' ? null : (assignment.appRole || null);
-        
-        return {
-          userId,
-          tenantId,
-          productId: pId,
-          isActive: true,
-          appRole: appRole
-        };
-      });
+    const requestedIds = new Set(normalizedAssignments.map((a) => a.productId));
 
-      await UserProduct.insertMany(userProductsToInsert);
+    // Soft-disable omitted assignments ONLY among currently enabled tenant products
+    // so disabled historical TenantProduct rows keep their saved appRoles intact.
+    const toDisable = [...enabledProductIdSet].filter((pid) => !requestedIds.has(pid));
+    if (toDisable.length > 0) {
+      await UserProduct.updateMany(
+        { userId, tenantId, productId: { $in: toDisable }, isActive: true },
+        { $set: { isActive: false } }
+      );
+    }
+
+    // Upsert requested assignments as active
+    for (const item of normalizedAssignments) {
+      await UserProduct.findOneAndUpdate(
+        { userId, tenantId, productId: item.productId },
+        { $set: { isActive: true, appRole: item.appRole } },
+        { upsert: true, new: true }
+      );
     }
 
     // Ensure updated product assignments reflect immediately in /me & UI

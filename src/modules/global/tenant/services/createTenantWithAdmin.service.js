@@ -47,6 +47,7 @@ export const createTenantWithAdmin = async ({
   email,
   password,
   products,
+  assignedBy = null,
 }) => {
   const redis = getRedis();
 
@@ -154,8 +155,12 @@ export const createTenantWithAdmin = async ({
       await createTenantDatabase(tenant.dbName);
     }
 
-    // 9. INITIALIZE BILLING (non-trial for Super Admin-created tenants)
-    await initializeTenantBilling(tenant._id, null, false);
+    // 9. INITIALIZE BILLING (MANUAL — no automatic trial expiry, creator linked by User._id)
+    await initializeTenantBilling(tenant._id, null, {
+      subscriptionSource: "MANUAL",
+      assignedBy,
+      isTrial: false,
+    });
     await syncTenantUsage(tenant._id);
 
     // 10. SEED PRESET BUSINESS ROLES & ASSIGN TENANT ADMIN

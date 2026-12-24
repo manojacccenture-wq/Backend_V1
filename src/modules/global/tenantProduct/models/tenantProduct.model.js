@@ -20,6 +20,28 @@ const tenantProductSchema = new mongoose.Schema(
       default: true,
     },
 
+    assignedAt: {
+      type: Date,
+      default: Date.now,
+    },
+
+    assignedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
+    disabledAt: {
+      type: Date,
+      default: null,
+    },
+
+    disabledBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
     config: {
       type: Object, // future configs
       default: {},

@@ -14,8 +14,10 @@ export const createTenantController = async (req, res) => {
 
     const parsed = createTenantSchema.parse(req.body);
 
-
-    const result = await createTenantWithAdmin(parsed);
+    const result = await createTenantWithAdmin({
+      ...parsed,
+      assignedBy: req.user?.userId || null,
+    });
 
     res.status(201).json({
       success: true,

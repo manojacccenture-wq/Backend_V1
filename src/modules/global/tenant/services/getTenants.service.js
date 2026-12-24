@@ -5,19 +5,19 @@ export const getTenants = async ({
   limit = 10,
   search = "",
   dataMode,
-  sortBy,
+  sortBy = "createdAt",
   isActive,
-  order
+  order,
 }) => {
   const Tenant = getTenantModel();
 
   const skip = (page - 1) * limit;
 
-  // 🔍 Build query
+  // Build match query (never classify subscription origin by name)
   const query = {};
 
   if (search) {
-    query.name = { $regex: search, $options: "i" }; // case-insensitive
+    query.name = { $regex: search, $options: "i" };
   }
 
   if (dataMode) {
@@ -28,21 +28,77 @@ export const getTenants = async ({
     query.isActive = isActive === "true" || isActive === true;
   }
 
-
+  const allowedSortFields = new Set(["name", "dataMode", "isActive", "createdAt", "_id"]);
+  const safeSortBy = allowedSortFields.has(sortBy) ? sortBy : "_id";
   const sort = {
-    [sortBy]: order === "asc" ? 1 : -1,
+    [safeSortBy]: order === "asc" ? 1 : -1,
   };
 
-
-  // ⚡ Parallel execution (performance)
   const [tenants, total] = await Promise.all([
-    Tenant.find(query)
-      .select("name dataMode dbName isActive createdAt isActive")
-      .sort(sort)
-      .skip(skip)
-      .limit(limit)
-      .lean(), // 🔥 faster
-
+    Tenant.aggregate([
+      { $match: query },
+      { $sort: sort },
+      { $skip: skip },
+      { $limit: limit },
+      {
+        $lookup: {
+          from: "tenantsubscriptions",
+          localField: "_id",
+          foreignField: "tenantId",
+          as: "subscription",
+        },
+      },
+      { $unwind: { path: "$subscription", preserveNullAndEmptyArrays: true } },
+      {
+        $lookup: {
+          from: "plans",
+          localField: "subscription.planId",
+          foreignField: "_id",
+          as: "plan",
+        },
+      },
+      { $unwind: { path: "$plan", preserveNullAndEmptyArrays: true } },
+      {
+        $lookup: {
+          from: "memberships",
+          let: { tid: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ["$tenantId", "$$tid"] },
+                    { $eq: ["$isActive", true] },
+                  ],
+                },
+              },
+            },
+            { $count: "count" },
+          ],
+          as: "memberCount",
+        },
+      },
+      {
+        $project: {
+          name: 1,
+          dataMode: 1,
+          dbName: 1,
+          isActive: 1,
+          createdAt: 1,
+          subscriptionSource: { $ifNull: ["$subscription.subscriptionSource", null] },
+          sourceModel: { $ifNull: ["$subscription.sourceModel", null] },
+          sourceId: { $ifNull: ["$subscription.sourceId", null] },
+          subscriptionStatus: { $ifNull: ["$subscription.status", null] },
+          trialEndsAt: { $ifNull: ["$subscription.trialEndsAt", null] },
+          endDate: { $ifNull: ["$subscription.endDate", null] },
+          planName: { $ifNull: ["$plan.name", null] },
+          planCode: { $ifNull: ["$plan.code", null] },
+          activeUsers: {
+            $ifNull: [{ $arrayElemAt: ["$memberCount.count", 0] }, 0],
+          },
+        },
+      },
+    ]),
     Tenant.countDocuments(query),
   ]);
 

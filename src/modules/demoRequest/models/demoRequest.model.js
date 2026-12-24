@@ -39,6 +39,19 @@ const demoRequestSchema = new mongoose.Schema(
       default: "pending",
     },
 
+    // Explicit DB references set upon approval (never matched by name or email)
+    tenantId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Tenant",
+      default: null,
+    },
+
+    approvedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+
     // ACTIVE STATE
     isActive: {
       type: Boolean,

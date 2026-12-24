@@ -141,6 +141,10 @@ export const approveDemoRequest = asyncHandler(async (req, res) => {
     email: request.workEmail,
     password: tempPassword,
     businessRoleId: null, // Will be assigned after preset BusinessRoles are seeded
+    subscriptionSource: "DEMO_TRIAL",
+    sourceId: request._id,
+    assignedBy: req.user?.userId || null,
+    isTrial: true,
   });
 
   // 🔥 CREATE SHARED DB DEFAULT DATA (seeds preset BusinessRoles)
@@ -216,35 +220,31 @@ export const approveDemoRequest = asyncHandler(async (req, res) => {
 
 
 
-  // 🔥 ATOMIC STATUS UPDATE
-  const updatedRequest =
-    await DemoRequest.findOneAndUpdate(
-      {
-        _id: id,
-        status: "pending",
+  // ATOMIC STATUS UPDATE — persist explicit Tenant/Admin ObjectIds and unset TTL deleteAt
+  // so MongoDB never auto-deletes the originating DemoRequest referenced by TenantSubscription.sourceId
+  const updatedRequest = await DemoRequest.findOneAndUpdate(
+    {
+      _id: id,
+      status: "pending",
+    },
+    {
+      $set: {
+        status: "activated",
+        tenantId: result.tenant._id,
+        approvedBy: req.user?.userId || null,
       },
-      {
-        $set: {
-          status: "activated",
-        },
+      $unset: {
+        deleteAt: "",
       },
-      {
-        new: true,
-      }
-    );
-
-
-
-  // Call demoEmailService.sendTrialActivation (assuming it exists or mock it)
-  // user stated: Call demoEmailService.sendTrialActivation(email, tenantUrl) (assume this exists).
-  // const tenantUrl = `https://${request.companyName.toLowerCase().replace(/[^a-z0-9]/g, "")}.msaas.com`;
-  // if (typeof sendTrialActivation === "function") {
-  //    sendTrialActivation(request.workEmail, tenantUrl);
-  // }
+    },
+    {
+      new: true,
+    }
+  );
 
   res.status(200).json({
     status: "success",
-    data: request,
+    data: updatedRequest || request,
   });
 });
 
@@ -286,52 +286,45 @@ export const deleteDemoRequest = asyncHandler(async (req, res) => {
     throw new Error("Only activated demo requests with an associated tenant can be deleted.");
   }
 
-  // 3. Find user by email (globally unique)
-  const user = await User.findOne({ email: demoRequest.workEmail });
-  if (!user) {
-    // User already deleted by a previous cascade; just clean up the DemoRequest
-    await DemoRequest.findByIdAndDelete(id);
-    return res.status(200).json({
-      status: "success",
-      data: { message: "Demo request cleaned up (tenant already deleted)." },
-    });
+  // 3. Resolve tenant strictly by explicit ObjectId reference (never by name or email)
+  let targetTenantId = demoRequest.tenantId || null;
+  if (!targetTenantId) {
+    const { getTenantSubscriptionModel } = await import("../../global/plans/models/tenantSubscription.model.js");
+    const TenantSubscription = getTenantSubscriptionModel();
+    const linkedSub = await TenantSubscription.findOne({
+      sourceModel: "DemoRequest",
+      sourceId: demoRequest._id,
+    })
+      .select("tenantId")
+      .lean();
+    targetTenantId = linkedSub?.tenantId || null;
   }
 
-  // 4. Find all active memberships for the user
-  const memberships = await Membership.find({ userId: user._id, isActive: true });
-  if (memberships.length === 0) {
-    // No memberships left � clean up user and demo request
-    await User.findByIdAndDelete(user._id);
-    await DemoRequest.findByIdAndDelete(id);
-    return res.status(200).json({
-      status: "success",
-      data: { message: "Demo request cleaned up (no tenant found)." },
-    });
+  if (!targetTenantId) {
+    const err = new Error(
+      "Cannot delete tenant for this DemoRequest: no linked tenantId reference exists. Verify the tenant manually by ID."
+    );
+    err.statusCode = 409;
+    throw err;
   }
 
-  // 5. Intersect memberships with DemoRequest companyName to deterministically find the tenant
-  const tenantIds = memberships.map(m => m.tenantId);
-  const tenant = await Tenant.findOne({ _id: { $in: tenantIds }, name: demoRequest.companyName });
-  const tenantId = tenant ? tenant._id : null;
+  const tenant = await Tenant.findById(targetTenantId).select("_id name").lean();
   if (!tenant) {
-    // Tenant already deleted — clean up orphaned membership, user, and demo request
-    await Membership.deleteMany({ userId: user._id });
-    await User.findByIdAndDelete(user._id);
     await DemoRequest.findByIdAndDelete(id);
     return res.status(200).json({
       status: "success",
       data: {
-        message: "Demo request and orphaned membership cleaned up (tenant already deleted).",
+        message: "Demo request cleaned up (linked tenant no longer exists).",
         deletedCompany: demoRequest.companyName,
         deletedEmail: demoRequest.workEmail,
       },
     });
   }
 
-  // 7. Tenant exists — perform full cascade deletion
-  const summary = await deleteTenantCascade(tenantId);
+  // 4. Perform full cascade deletion using the verified Tenant._id
+  const summary = await deleteTenantCascade(tenant._id);
 
-  // 8. Delete the DemoRequest record permanently
+  // 5. Delete the DemoRequest record permanently
   await DemoRequest.findByIdAndDelete(id);
 
   res.status(200).json({

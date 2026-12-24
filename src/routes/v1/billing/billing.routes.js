@@ -1,6 +1,7 @@
 import express from "express";
 import { accessAuthMiddleware } from "../../../modules/auth/middleware/access.middleware.js";
 import { contextMiddleware } from "../../../modules/auth/middleware/context.middleware.js";
+import { requireSuperAdmin } from "../../../shared/middleware/requireSuperAdmin.middleware.js";
 import { 
   createPlanController, 
   updatePlanController, 
@@ -36,8 +37,8 @@ router.put("/plans/:id", accessAuthMiddleware, updatePlanController);
 router.delete("/plans/:id", accessAuthMiddleware, deactivatePlanController);
 
 // Subscriptions management (Super Admin)
-router.post("/subscriptions/assign", accessAuthMiddleware, assignSubscriptionController);
-router.get("/subscriptions/tenant/:tenantId", accessAuthMiddleware, getSubscriptionController);
+router.post("/subscriptions/assign", accessAuthMiddleware, contextMiddleware, requireSuperAdmin, assignSubscriptionController);
+router.get("/subscriptions/tenant/:tenantId", accessAuthMiddleware, contextMiddleware, requireSuperAdmin, getSubscriptionController);
 
 // Super Admin dashboard aggregation stats
 router.get("/admin/stats", accessAuthMiddleware, getDashboardStatsController);

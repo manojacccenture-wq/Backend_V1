@@ -57,7 +57,7 @@ export const buildUserContext_Business_Role = async (userId, tenantId = null) =>
     // Use preserveNullAndEmptyArrays just in case a user hasn't been migrated yet
     { $unwind: { path: "$businessRole", preserveNullAndEmptyArrays: true } }, 
     
-    // 🔗 Get user products
+    // 🔗 Get user products (active only)
     {
       $lookup: {
         from: "userproducts",
@@ -78,17 +78,42 @@ export const buildUserContext_Business_Role = async (userId, tenantId = null) =>
         as: "userProducts",
       },
     },
-    // 🔗 Get actual product details
+    // 🔗 Cross-check tenant-level enablement so removed products disappear immediately
     {
       $lookup: {
-        from: "products",
-        let: { productIds: "$userProducts.productId" },
+        from: "tenantproducts",
+        let: { tenantId: "$tenantId" },
         pipeline: [
           {
             $match: {
               $expr: {
                 $and: [
-                  { $in: ["$_id", "$$productIds"] },
+                  { $eq: ["$tenantId", "$$tenantId"] },
+                  { $eq: ["$isEnabled", true] },
+                ],
+              },
+            },
+          },
+          { $project: { productId: 1 } },
+        ],
+        as: "enabledTenantProducts",
+      },
+    },
+    // 🔗 Get actual product details (intersection: user active ∩ tenant enabled ∩ catalog active)
+    {
+      $lookup: {
+        from: "products",
+        let: {
+          userProductIds: "$userProducts.productId",
+          tenantProductIds: "$enabledTenantProducts.productId",
+        },
+        pipeline: [
+          {
+            $match: {
+              $expr: {
+                $and: [
+                  { $in: ["$_id", "$$userProductIds"] },
+                  { $in: ["$_id", "$$tenantProductIds"] },
                   { $eq: ["$isActive", true] },
                 ],
               },
@@ -189,7 +214,7 @@ export const getUserWorkspaces = async (userId) => {
       },
     },
     { $unwind: { path: "$businessRole", preserveNullAndEmptyArrays: true } },
-    // 🔗 Get user products
+    // 🔗 Get user products (active only)
     {
       $lookup: {
         from: "userproducts",
@@ -210,17 +235,42 @@ export const getUserWorkspaces = async (userId) => {
         as: "userProducts",
       },
     },
-    // 🔗 Get actual product details
+    // 🔗 Cross-check tenant-level enablement so removed products disappear immediately
     {
       $lookup: {
-        from: "products",
-        let: { productIds: "$userProducts.productId" },
+        from: "tenantproducts",
+        let: { tenantId: "$tenantId" },
         pipeline: [
           {
             $match: {
               $expr: {
                 $and: [
-                  { $in: ["$_id", "$$productIds"] },
+                  { $eq: ["$tenantId", "$$tenantId"] },
+                  { $eq: ["$isEnabled", true] },
+                ],
+              },
+            },
+          },
+          { $project: { productId: 1 } },
+        ],
+        as: "enabledTenantProducts",
+      },
+    },
+    // 🔗 Get actual product details (intersection: user active ∩ tenant enabled ∩ catalog active)
+    {
+      $lookup: {
+        from: "products",
+        let: {
+          userProductIds: "$userProducts.productId",
+          tenantProductIds: "$enabledTenantProducts.productId",
+        },
+        pipeline: [
+          {
+            $match: {
+              $expr: {
+                $and: [
+                  { $in: ["$_id", "$$userProductIds"] },
+                  { $in: ["$_id", "$$tenantProductIds"] },
                   { $eq: ["$isActive", true] },
                 ],
               },
