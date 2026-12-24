@@ -7,10 +7,15 @@ import { seedPresetBusinessRoles } from "../../businessRole/services/businessRol
 
 import { createTenantService } from "../../global/tenant/services/tenant.service.js";
 import { createSharedTenantSetup } from "../../global/tenant/services/sharedTenantSetup.service.js";
-import { getProductModel } from "../../global/products/models/product.model.js";
 import { getTenantProductModel } from "../../global/tenantProduct/models/tenantProduct.model.js";
 import { getUserProductModel } from "../../global/userProduct/models/userProduct.model.js";
-import { provisionFoodERPTenant, provisionFoodERPUser } from "../../../shared/services/fooderp/fooderpProvisioning.service.js";
+import { getEligibleTrialProducts } from "../../global/products/services/product.service.js";
+import { resolveTenantSubscription } from "../../global/plans/services/subscription.service.js";
+import { syncTenantUsage } from "../../global/plans/services/usage.service.js";
+import {
+  provisionTenantForProducts,
+  provisionUserForProduct,
+} from "../../../shared/services/provisioning/provisioningOrchestrator.js";
 import { getUserModel } from "../../global/users/models/user.model.js";
 import { getMembershipModel } from "../../global/membership/models/membership.model.js";
 import { deleteTenantCascade } from "../../global/tenant/services/deleteTenantCascade.service.js";
@@ -160,35 +165,46 @@ export const approveDemoRequest = asyncHandler(async (req, res) => {
     );
   }
 
-  // 🔥 AUTO-ASSIGN PRODUCTS (assign ANAS_KITCHEN to new demo tenant)
-  const Product = getProductModel();
+  // ── DB-driven trial product assignment (capped by plan.maxProducts) ────────
+  const subscription = await resolveTenantSubscription(result.tenant._id);
+  const maxProducts = subscription?.planId?.maxProducts ?? 2;
+  const eligibleProducts = await getEligibleTrialProducts(maxProducts);
+
   const TenantProduct = getTenantProductModel();
-  const anasKitchen = await Product.findOne({ code: "ANAS_KITCHEN" });
-  if (anasKitchen) {
+  const UserProduct = getUserProductModel();
+
+  for (const prod of eligibleProducts) {
     await TenantProduct.findOneAndUpdate(
-      { tenantId: result.tenant._id, productId: anasKitchen._id },
-      { tenantId: result.tenant._id, productId: anasKitchen._id, isEnabled: true },
+      { tenantId: result.tenant._id, productId: prod._id },
+      { tenantId: result.tenant._id, productId: prod._id, isEnabled: true },
       { upsert: true, new: true }
     );
 
-    // 🔥 Also create UserProduct so the context builder returns this product
-    const UserProduct = getUserProductModel();
     await UserProduct.findOneAndUpdate(
-      { userId: result.user._id, tenantId: result.tenant._id, productId: anasKitchen._id },
-      { userId: result.user._id, tenantId: result.tenant._id, productId: anasKitchen._id, isActive: true },
+      { userId: result.user._id, tenantId: result.tenant._id, productId: prod._id },
+      { userId: result.user._id, tenantId: result.tenant._id, productId: prod._id, isActive: true },
       { upsert: true, new: true }
     );
   }
 
-  // 🔥 PROVISION FOODERP USER
-  // 🔥 PROVISION FOODERP FRANCHISE & USER
-  const pTenantResult = await provisionFoodERPTenant(result.tenant._id.toString(), request.companyName, request.workEmail);
-  if (!pTenantResult) {
-    throw new Error("FoodERP Franchise Provisioning failed. Please ensure the FoodERP backend is reachable and healthy.");
-  }
-  const pUserResult = await provisionFoodERPUser(request.workEmail, request.fullName, result.tenant._id.toString(), "Tenant Admin");
-  if (!pUserResult) {
-    throw new Error("FoodERP User Provisioning failed. Please ensure the FoodERP backend is reachable and healthy.");
+  await syncTenantUsage(result.tenant._id);
+
+  // ── Environment-aware external provisioning (QA / DEV / PROD per product) ──
+  await provisionTenantForProducts(eligibleProducts, {
+    tenantId: result.tenant._id.toString(),
+    storeName: request.companyName,
+    email: request.workEmail,
+  });
+
+  for (const prod of eligibleProducts) {
+    if (prod.requiresTenantProvisioning && prod.requiresAppRole) {
+      await provisionUserForProduct(prod, {
+        email: request.workEmail,
+        name: request.fullName,
+        tenantId: result.tenant._id.toString(),
+        appRole: "Tenant Admin",
+      });
+    }
   }
 
   // 🔥 SEND ACTIVATION EMAIL

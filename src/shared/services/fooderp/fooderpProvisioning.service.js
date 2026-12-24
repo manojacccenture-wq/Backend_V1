@@ -1,184 +1,296 @@
 import https from "https";
 import http from "http";
 import { getIntegrationTaskModel } from "./integrationTask.model.js";
+import { resolveProvisioningConfig } from "../provisioning/provisioningConfig.js";
 
 const safeFetch = (url, options) => {
-    return new Promise((resolve, reject) => {
-        const isDev = process.env.NODE_ENV !== "production";
-        const parsedUrl = new URL(url);
-        const transport = parsedUrl.protocol === "https:" ? https : http;
-        const reqOptions = {
-            method: options.method,
-            headers: options.headers,
-            rejectUnauthorized: isDev ? false : true,
-        };
-        
-        const req = transport.request(url, reqOptions, (res) => {
-            let data = "";
-            res.on("data", (chunk) => data += chunk);
-            res.on("end", () => {
-                let parsed = {};
-                try { parsed = JSON.parse(data); } catch(e) {}
-                resolve({
-                    ok: res.statusCode >= 200 && res.statusCode < 300,
-                    statusText: res.statusMessage,
-                    json: async () => parsed
-                });
-            });
+  return new Promise((resolve, reject) => {
+    const isDev = process.env.NODE_ENV !== "production";
+    const parsedUrl = new URL(url);
+    const transport = parsedUrl.protocol === "https:" ? https : http;
+    const reqOptions = {
+      method: options.method,
+      headers: options.headers,
+      rejectUnauthorized: isDev ? false : true,
+      timeout: 15000,
+    };
+
+    const req = transport.request(url, reqOptions, (res) => {
+      let data = "";
+      res.on("data", (chunk) => (data += chunk));
+      res.on("end", () => {
+        let parsed = {};
+        try {
+          parsed = JSON.parse(data);
+        } catch {
+          // Non-JSON body handled via status code
+        }
+        resolve({
+          ok: res.statusCode >= 200 && res.statusCode < 300,
+          status: res.statusCode,
+          statusText: res.statusMessage,
+          json: async () => parsed,
         });
-        
-        req.on("error", (e) => reject(e));
-        if (options.body) req.write(options.body);
-        req.end();
+      });
     });
+
+    req.on("timeout", () => {
+      req.destroy(new Error("Provisioning request timed out"));
+    });
+    req.on("error", (e) => reject(e));
+    if (options.body) req.write(options.body);
+    req.end();
+  });
 };
 
-
-const recordFailure = async (type, payload, errorMsg) => {
-    try {
-        const IntegrationTask = getIntegrationTaskModel();
-        await IntegrationTask.create({ type, payload, lastError: errorMsg });
-    } catch(e) {
-        console.error("Failed to record integration task", e.message);
-    }
+export const recordIntegrationFailure = async (
+  type,
+  payload,
+  errorMsg,
+  { provider = "FOODERP", environment = "QA" } = {}
+) => {
+  try {
+    const IntegrationTask = getIntegrationTaskModel();
+    await IntegrationTask.create({
+      type,
+      provider,
+      environment,
+      payload,
+      status: "FAILED",
+      lastError: errorMsg,
+      nextRetryAt: new Date(Date.now() + 60000),
+    });
+  } catch (e) {
+    console.error("[Provisioning] Failed to record integration task:", e.message);
+  }
 };
 
-/**
- * FoodERP User Provisioning Service (Orchestrator)
- * 
- * Calls FoodERP internal APIs to provision tenants, users, and roles safely.
- * Built for idempotent Option B identity architecture.
- */
-
-
-const getHttpsAgent = () => {
-    if (process.env.NODE_ENV !== "production") {
-        return new https.Agent({ rejectUnauthorized: false });
-    }
-    return undefined;
-};
-const getHeaders = () => ({
-    "Content-Type": "application/json",
-    "x-internal-api-key": process.env.INTERNAL_API_KEY || "",
+const getHeadersForTarget = (apiKey) => ({
+  "Content-Type": "application/json",
+  "x-internal-api-key": apiKey,
 });
 
-const getFoodERPRole = (msaasRole) => {
-    // Top-level Tenant Admins must bootstrap the FoodERP franchise
-    // as a "Franchisee" to avoid administrative lockout.
-    if (msaasRole === "Tenant Admin") {
-        return "Franchisee";
-    }
+/**
+ * Environment-aware FoodERP adapter primitives.
+ * Callers supply a resolved `{ provider, environment, baseUrl, apiKey }` target
+ * from `provisioningConfig.js`. Never logs API keys.
+ */
+export const provisionFranchiseAtTarget = async (
+  target,
+  { tenantId, storeName, email }
+) => {
+  if (!target?.baseUrl || !target?.apiKey) {
+    const err = new Error("Invalid provisioning target configuration.");
+    err.code = "PROVISIONING_CONFIG_ERROR";
+    err.statusCode = 500;
+    throw err;
+  }
 
-    // For all other roles (e.g. Staff, Manager), MSAAS no longer maps to 
-    // FoodERP operational roles. We pass an empty string so FoodERP safely 
-    // assigns its own baseline ("Waiter") which a Franchisee can upgrade later.
-    return "";
+  const endpoint = `${target.baseUrl}/api/sso/provision-franchise`;
+  const response = await safeFetch(endpoint, {
+    method: "POST",
+    headers: getHeadersForTarget(target.apiKey),
+    body: JSON.stringify({ tenantId, storeName, email }),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const msg = `[FoodERP:${target.environment}] Franchise provision failed (${response.status}): ${data.error || data.message || response.statusText}`;
+    console.warn(msg);
+    const err = new Error(msg);
+    err.statusCode = response.status === 401 || response.status === 403 ? 502 : 502;
+    err.code = "PROVISIONING_FAILED";
+    throw err;
+  }
+
+  return data;
 };
 
-export const provisionFoodERPTenant = async (tenantId, storeName, email, isRetry = false) => {
-    const url = process.env.FOODERP_BACKEND_URL;
-    if (!url) return;
+export const provisionUserAtTarget = async (
+  target,
+  { email, name = null, tenantId = null, appRole = null }
+) => {
+  if (!target?.baseUrl || !target?.apiKey) {
+    const err = new Error("Invalid provisioning target configuration.");
+    err.code = "PROVISIONING_CONFIG_ERROR";
+    err.statusCode = 500;
+    throw err;
+  }
 
-    try {
-        const response = await safeFetch(`${url}/api/sso/provision-franchise`, {
-            method: "POST",
-            headers: getHeaders(),
-            body: JSON.stringify({ tenantId, storeName, email }),
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) {
-            const errorMsg = `[FoodERP] Franchise Provision failed: ${data.error || response.statusText}`;
-            console.warn(errorMsg);
-            throw new Error(errorMsg);
-        }
-        return true;
-    } catch (error) {
-        console.warn(`[FoodERP] Network error: ${error.message}`);
-        throw error;
+  // Step 1: Create FoodERP user via /api/sso/provision
+  const response = await safeFetch(`${target.baseUrl}/api/sso/provision`, {
+    method: "POST",
+    headers: getHeadersForTarget(target.apiKey),
+    body: JSON.stringify({ email, name }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const msg = `[FoodERP:${target.environment}] User provision failed (${response.status}): ${data.error || data.message || response.statusText}`;
+    console.warn(msg);
+    throw new Error(msg);
+  }
+
+  // Step 2: Create FranchiseeUsers + OperationalRole via /api/sso/provision-user
+  if (tenantId && appRole) {
+    const roleResponse = await safeFetch(`${target.baseUrl}/api/sso/provision-user`, {
+      method: "POST",
+      headers: getHeadersForTarget(target.apiKey),
+      body: JSON.stringify({ email, userId: email, tenantId, name, role: appRole }),
+    });
+    const roleData = await roleResponse.json().catch(() => ({}));
+    if (!roleResponse.ok) {
+      console.warn(
+        `[FoodERP:${target.environment}] FranchiseeUsers provision warning: ${roleData.error || roleResponse.statusText}`
+      );
     }
+  }
+
+  return data;
 };
 
-export const provisionFoodERPUser = async (email, name = null, tenantId = null, appRole = null, isRetry = false) => {
-    const url = process.env.FOODERP_BACKEND_URL;
-    if (!url) return;
+export const deprovisionUserAtTarget = async (
+  target,
+  { tenantId, userId, email = null }
+) => {
+  if (!target?.baseUrl || !target?.apiKey) {
+    throw new Error("Invalid provisioning target configuration.");
+  }
 
-    // Step 1: Create FoodERP user via /api/sso/provision (FoodERP generates its own GUID)
-    try {
-        const response = await safeFetch(`${url}/api/sso/provision`, {
-            method: "POST",
-            headers: getHeaders(),
-            body: JSON.stringify({ email, name }),
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) {
-            const errorMsg = `[FoodERP] User Provision failed: ${data.error || response.statusText}`;
-            console.warn(errorMsg);
-            throw new Error(errorMsg);
-        }
-
-        // Step 2: Create FranchiseeUsers + OperationalRole via /api/sso/provision-user
-        // This endpoint finds the existing user by email and creates the FranchiseeUsers record
-        if (tenantId && appRole) {
-            try {
-                const roleResponse = await safeFetch(`${url}/api/sso/provision-user`, {
-                    method: "POST",
-                    headers: getHeaders(),
-                    body: JSON.stringify({ email, userId: email, tenantId, name, role: appRole }),
-                });
-                const roleData = await roleResponse.json().catch(() => ({}));
-                if (!roleResponse.ok) {
-                    console.warn(`[FoodERP] FranchiseeUsers provision warning: ${roleData.error || roleResponse.statusText}`);
-                }
-            } catch (roleErr) {
-                console.warn(`[FoodERP] FranchiseeUsers provision warning: ${roleErr.message}`);
-            }
-        }
-
-        return data;
-    } catch (error) {
-        console.warn(`[FoodERP] Network error: ${error.message}`);
-        throw error;
-    }
+  const response = await safeFetch(`${target.baseUrl}/api/sso/deprovision`, {
+    method: "POST",
+    headers: getHeadersForTarget(target.apiKey),
+    body: JSON.stringify({ tenantId, userId, email }),
+  });
+  return response.ok;
 };
 
-export const updateFoodERPRole = async (tenantId, userId, msaasRole, isRetry = false) => {
-    // Deprecated: MSAAS no longer syncs roles to FoodERP.
-    // FoodERP handles its own operational roles independently.
+export const deprovisionFranchiseAtTarget = async (target, { tenantId }) => {
+  if (!target?.baseUrl || !target?.apiKey) {
+    throw new Error("Invalid provisioning target configuration.");
+  }
+
+  const response = await safeFetch(`${target.baseUrl}/api/sso/deprovision-franchise`, {
+    method: "POST",
+    headers: getHeadersForTarget(target.apiKey),
+    body: JSON.stringify({ tenantId }),
+  });
+  return response.ok;
+};
+
+// ── Backward-compatible wrappers (strictly pinned to FOODERP:QA) ────────────
+// Existing ANAS_KITCHEN callers keep identical behavior and never call DEV/PROD.
+
+export const provisionFoodERPTenant = async (
+  tenantId,
+  storeName,
+  email,
+  isRetry = false,
+  targetOverride = null
+) => {
+  const target = targetOverride || resolveProvisioningConfig("FOODERP", "QA");
+  try {
+    await provisionFranchiseAtTarget(target, { tenantId, storeName, email });
     return true;
+  } catch (error) {
+    if (!isRetry) {
+      await recordIntegrationFailure(
+        "PROVISION_TENANT",
+        { tenantId, storeName, email },
+        error.message,
+        { provider: target.provider, environment: target.environment }
+      );
+    }
+    throw error;
+  }
 };
 
-export const deprovisionFoodERPUser = async (tenantId, userId, email = null, isRetry = false) => {
-    const url = process.env.FOODERP_BACKEND_URL;
-    if (!url) return;
-
-    try {
-        const response = await safeFetch(`${url}/api/sso/deprovision`, {
-            method: "POST",
-            headers: getHeaders(),
-            body: JSON.stringify({ tenantId, userId, email }),
-        });
-        if (!response.ok && !isRetry) await recordFailure("DEPROVISION_USER", { tenantId, userId }, response.statusText);
-        return response.ok;
-    } catch (error) {
-        if (!isRetry) await recordFailure("DEPROVISION_USER", { tenantId, userId }, error.message);
-        return false;
+export const provisionFoodERPUser = async (
+  email,
+  name = null,
+  tenantId = null,
+  appRole = null,
+  isRetry = false,
+  targetOverride = null
+) => {
+  const target = targetOverride || resolveProvisioningConfig("FOODERP", "QA");
+  try {
+    return await provisionUserAtTarget(target, { email, name, tenantId, appRole });
+  } catch (error) {
+    if (!isRetry) {
+      await recordIntegrationFailure(
+        "PROVISION_USER",
+        { email, name, tenantId, msaasRole: appRole },
+        error.message,
+        { provider: target.provider, environment: target.environment }
+      );
     }
+    throw error;
+  }
 };
 
-export const deprovisionFoodERPTenant = async (tenantId, isRetry = false) => {
-    const url = process.env.FOODERP_BACKEND_URL;
-    if (!url) return;
+export const updateFoodERPRole = async () => {
+  // Deprecated: MSAAS no longer syncs operational roles via this hook.
+  return true;
+};
 
-    try {
-        const response = await safeFetch(`${url}/api/sso/deprovision-franchise`, {
-            method: "POST",
-            headers: getHeaders(),
-            body: JSON.stringify({ tenantId }),
-        });
-        if (!response.ok && !isRetry) await recordFailure("DEPROVISION_TENANT", { tenantId }, response.statusText);
-        return response.ok;
-    } catch (error) {
-        if (!isRetry) await recordFailure("DEPROVISION_TENANT", { tenantId }, error.message);
-        return false;
+export const deprovisionFoodERPUser = async (
+  tenantId,
+  userId,
+  email = null,
+  isRetry = false,
+  targetOverride = null
+) => {
+  const target = targetOverride || resolveProvisioningConfig("FOODERP", "QA");
+  try {
+    const ok = await deprovisionUserAtTarget(target, { tenantId, userId, email });
+    if (!ok && !isRetry) {
+      await recordIntegrationFailure(
+        "DEPROVISION_USER",
+        { tenantId, userId, email },
+        "Deprovision user returned non-2xx",
+        { provider: target.provider, environment: target.environment }
+      );
     }
+    return ok;
+  } catch (error) {
+    if (!isRetry) {
+      await recordIntegrationFailure(
+        "DEPROVISION_USER",
+        { tenantId, userId, email },
+        error.message,
+        { provider: target.provider, environment: target.environment }
+      );
+    }
+    return false;
+  }
+};
+
+export const deprovisionFoodERPTenant = async (
+  tenantId,
+  isRetry = false,
+  targetOverride = null
+) => {
+  const target = targetOverride || resolveProvisioningConfig("FOODERP", "QA");
+  try {
+    const ok = await deprovisionFranchiseAtTarget(target, { tenantId });
+    if (!ok && !isRetry) {
+      await recordIntegrationFailure(
+        "DEPROVISION_TENANT",
+        { tenantId },
+        "Deprovision tenant returned non-2xx",
+        { provider: target.provider, environment: target.environment }
+      );
+    }
+    return ok;
+  } catch (error) {
+    if (!isRetry) {
+      await recordIntegrationFailure(
+        "DEPROVISION_TENANT",
+        { tenantId },
+        error.message,
+        { provider: target.provider, environment: target.environment }
+      );
+    }
+    return false;
+  }
 };

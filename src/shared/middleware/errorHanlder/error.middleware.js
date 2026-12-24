@@ -7,12 +7,14 @@ export const errorMiddleware = (err, req, res, next) => {
   let statusCode = err.statusCode || 500;
   let message = err.message || "Internal server error";
 
-  // 🔥 ZOD VALIDATION ERROR
+  // 🔥 ZOD VALIDATION ERROR (supports Zod v3 `errors` and Zod v4 `issues`)
   if (err instanceof ZodError) {
     statusCode = 400;
+    const issues = err.issues || err.errors || [];
     return res.status(statusCode).json({
       success: false,
-      errors: err.errors.map((e) => ({
+      message: issues[0]?.message || "Validation failed",
+      errors: issues.map((e) => ({
         field: e.path[0],
         message: e.message,
       })),

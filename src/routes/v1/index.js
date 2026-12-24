@@ -9,6 +9,7 @@ import { accessAuthMiddleware } from "../../modules/auth/middleware/access.middl
 import { listCapabilities } from "../../modules/businessRole/controller/v1/businessRole.controller.js";
 
 import integrationRoutes from "../../modules/integration/routes/integration.routes.js";
+import productRoutes from "./products/product.routes.js";
 
 const app = express();
 
@@ -19,6 +20,7 @@ app.use("/api/demo-request", demoRequestRoutes);
 app.use("/api/billing", billingRoutes);
 app.use("/api/business-roles", businessRoleRoutes);
 app.use("/api/integrations", integrationRoutes);
+app.use("/api/products", productRoutes);
 
 // Dedicated capabilities route — direct handler, no URL-rewrite tricks
 app.get("/api/capabilities", accessAuthMiddleware, listCapabilities);

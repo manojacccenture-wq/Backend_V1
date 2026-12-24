@@ -37,6 +37,12 @@ const userProductSchema = new mongoose.Schema({
 
 });
 
+// Prevent duplicate user-product assignments within the same tenant
+userProductSchema.index(
+  { userId: 1, tenantId: 1, productId: 1 },
+  { unique: true }
+);
+
 export const getUserProductModel = () => {
   const db = getGlobalDB();
   if (!db) throw new Error("Global DB not initialized");

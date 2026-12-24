@@ -1,4 +1,13 @@
-import { provisionFoodERPUser, deprovisionFoodERPUser, updateFoodERPRole } from "../../../../shared/services/fooderp/fooderpProvisioning.service.js";
+import { updateFoodERPRole } from "../../../../shared/services/fooderp/fooderpProvisioning.service.js";
+import {
+  provisionUserForProduct,
+  deprovisionUserForProducts,
+} from "../../../../shared/services/provisioning/provisioningOrchestrator.js";
+import {
+  invalidateUserTenantContextCache,
+  normalizeProductDto,
+} from "../../products/services/product.service.js";
+import { getProductModel } from "../../products/models/product.model.js";
 import { getUserModel } from "../models/user.model.js";
 import { getMembershipModel } from "../../membership/models/membership.model.js";
 import { hashPassword } from "../../../../shared/services/hashPassword/hash.service.js";
@@ -122,17 +131,29 @@ export const createTenantUser = async (email, password, tenantId, roleId = null,
     await UserProduct.insertMany(userProductsToInsert, { session });
   }
 
-  // ── Provision FoodERP user if any product has an AppRole ──
-  // Step 1: /api/sso/provision creates FoodERP user with its own GUID
-  // Step 2: /api/sso/provision-user creates FranchiseeUsers with OperationalRole
+  // ── Environment-aware user provisioning for products requiring an appRole ──
   if (productAssignments && productAssignments.length > 0) {
-    const foodErpAssignment = productAssignments.find(a => a.appRole);
-    if (foodErpAssignment) {
-      try {
-        await provisionFoodERPUser(user.email, null, tenantId, foodErpAssignment.appRole);
-      } catch (err) {
-        console.error(`[FoodERP] Provisioning failed for ${user.email}: ${err.message}`);
-        // Non-fatal: user is still created in MSAAS; SSO Exchange will provision on first launch
+    const Product = getProductModel();
+    const roleAssignments = productAssignments.filter(
+      (a) => typeof a === "object" && a !== null && a.appRole
+    );
+    for (const assignment of roleAssignments) {
+      const prodDoc = await Product.findById(assignment.productId).lean();
+      const prodDto = normalizeProductDto(prodDoc);
+      if (prodDto?.requiresTenantProvisioning && prodDto?.requiresAppRole) {
+        try {
+          await provisionUserForProduct(prodDto, {
+            email: user.email,
+            name: null,
+            tenantId,
+            appRole: assignment.appRole,
+          });
+        } catch (err) {
+          console.error(
+            `[Provisioning:${prodDto.provisioningEnvironment}] User provisioning failed for ${user.email}: ${err.message}`
+          );
+          // Non-fatal: user is created in MSAAS; retry task recorded in IntegrationTask
+        }
       }
     }
   }
@@ -329,6 +350,9 @@ export const updateUser = async (userId, tenantId, data) => {
 
       await UserProduct.insertMany(userProductsToInsert);
     }
+
+    // Ensure updated product assignments reflect immediately in /me & UI
+    await invalidateUserTenantContextCache(userId, tenantId);
   }
 
   return { success: true };
@@ -337,15 +361,28 @@ export const updateUser = async (userId, tenantId, data) => {
 export const deleteTenantUser = async (userId, tenantId) => {
   const Membership = getMembershipModel();
   const User = getUserModel();
+  const UserProduct = getUserProductModel();
+  const Product = getProductModel();
 
-  // Look up email before deletion so FoodERP can find the user by email fallback
-  const userDoc = await User.findById(userId).select("email").lean();
+  // Look up email & assigned products before deletion
+  const [userDoc, userProducts] = await Promise.all([
+    User.findById(userId).select("email").lean(),
+    UserProduct.find({ userId, tenantId }).select("productId").lean(),
+  ]);
   const email = userDoc?.email || null;
+  const productIds = userProducts.map((up) => up.productId);
+  const products = productIds.length > 0
+    ? (await Product.find({ _id: { $in: productIds } }).lean()).map(normalizeProductDto)
+    : [];
 
   await Membership.deleteOne({ userId, tenantId });
+  await UserProduct.deleteMany({ userId, tenantId });
+  await invalidateUserTenantContextCache(userId, tenantId);
 
-  // 🔥 DEPROVISION FOODERP USER
-  await deprovisionFoodERPUser(tenantId, userId, email);
+  // Environment-aware deprovision across the user's assigned product environments
+  if (products.length > 0) {
+    await deprovisionUserForProducts(products, { tenantId, userId, email });
+  }
 
   return { success: true };
 };

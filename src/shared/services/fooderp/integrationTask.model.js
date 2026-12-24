@@ -3,8 +3,10 @@ import { getGlobalDB } from "../../../config/db/db.js";
 
 const integrationTaskSchema = new mongoose.Schema(
   {
-    type: { type: String, required: true }, 
-    payload: { type: Object, required: true }, 
+    type: { type: String, required: true },
+    provider: { type: String, default: "FOODERP" },
+    environment: { type: String, default: "QA" },
+    payload: { type: Object, required: true },
     status: { type: String, enum: ["PENDING", "FAILED", "COMPLETED"], default: "PENDING" },
     retries: { type: Number, default: 0 },
     lastError: { type: String },

@@ -11,7 +11,12 @@ import { getRoleModel } from "../../roles/models/roles.models.js";
 import { getPolicyModel } from "../../../iam/models/policy.model.js";
 import { getRolePolicyModel } from "../../../iam/models/rolePolicy.model.js";
 import { getDemoRequestModel } from "../../../demoRequest/models/demoRequest.model.js";
-import { deprovisionFoodERPTenant, deprovisionFoodERPUser } from "../../../../shared/services/fooderp/fooderpProvisioning.service.js";
+import { getProductModel } from "../../products/models/product.model.js";
+import { normalizeProductDto } from "../../products/services/product.service.js";
+import {
+  deprovisionTenantForProducts,
+  deprovisionUserForProducts,
+} from "../../../../shared/services/provisioning/provisioningOrchestrator.js";
 import { getRedis } from "../../../../config/redis/redis.js";
 
 /**
@@ -75,7 +80,17 @@ export const deleteTenantCascade = async (tenantId) => {
 
     const allUserIds = [...new Set(memberships.map((m) => m.userId.toString()))];
 
-    // ── 2b. Capture user emails before deletion (for DemoRequest + FoodERP cleanup) ──
+    // ── 2b. Capture user emails & assigned products before deletion ────────
+    const tenantProductsBeforeDelete = await TenantProduct.find({ tenantId: tenantObjectId })
+      .select("productId")
+      .session(session)
+      .lean();
+    const assignedProductIds = tenantProductsBeforeDelete.map((tp) => tp.productId);
+    const Product = getProductModel();
+    const assignedProducts = assignedProductIds.length > 0
+      ? (await Product.find({ _id: { $in: assignedProductIds } }).session(session).lean()).map(normalizeProductDto)
+      : [];
+
     const userEmails = [];
     const userEmailMap = new Map(); // userId → email mapping for FoodERP deprovision
     if (allUserIds.length > 0) {
@@ -245,16 +260,17 @@ const postCommitCleanup = async (tenantId, exclusiveUserIds, userEmails, userEma
       ).catch(() => {});
     }
 
-    // FoodERP user & tenant deprovision
-    if (exclusiveUserIds.length > 0) {
-      for (const userId of exclusiveUserIds) {
-        const uid = userId.toString();
-        const email = userEmailMap.get(uid) || null;
-        await deprovisionFoodERPUser(tenantId, uid, email);
+    // Environment-aware user & tenant deprovision across assigned product environments
+    if (assignedProducts.length > 0) {
+      if (exclusiveUserIds.length > 0) {
+        for (const userId of exclusiveUserIds) {
+          const uid = userId.toString();
+          const email = userEmailMap.get(uid) || null;
+          await deprovisionUserForProducts(assignedProducts, { tenantId, userId: uid, email });
+        }
       }
+      await deprovisionTenantForProducts(assignedProducts, { tenantId });
     }
-    // Only need to call this once per tenant, not in a loop!
-    await deprovisionFoodERPTenant(tenantId);
   } catch {
     // Non-critical — log but don't throw
     console.warn("[TENANT_DELETE] Post-commit cleanup encountered non-critical errors");

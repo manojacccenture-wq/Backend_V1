@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import { getMembershipModel } from "../../global/membership/models/membership.model.js";
 import { getRedis } from "../../../config/redis/redis.js";
+import { normalizeProductDto } from "../../global/products/services/product.service.js";
 
 // ❌ REMOVED: import { getCompiledPermissions } from "../../iam/services/policy.service.js";
 
@@ -94,8 +95,25 @@ export const buildUserContext_Business_Role = async (userId, tenantId = null) =>
             },
           },
           {
-            $project: { code: 1, name: 1, url: 1, launchType: 1, isExternal: 1 },
+            $project: {
+              code: 1,
+              name: 1,
+              description: 1,
+              url: 1,
+              launchType: 1,
+              launchMode: 1,
+              launchPathTemplate: 1,
+              requiresAppRole: 1,
+              requiresTenantProvisioning: 1,
+              provisioningProvider: 1,
+              provisioningEnvironment: 1,
+              isDefaultForTrial: 1,
+              isExternal: 1,
+              displayOrder: 1,
+              isActive: 1,
+            },
           },
+          { $sort: { displayOrder: 1, name: 1 } },
         ],
         as: "products",
       },
@@ -117,6 +135,7 @@ export const buildUserContext_Business_Role = async (userId, tenantId = null) =>
     const permissions = membership.businessRole?.capabilities || [];
     const isSuperAdmin = !membership.tenantId;
 
+    membership.products = (membership.products || []).map(normalizeProductDto);
     membership.permissions = permissions;
     membership.isSuperAdmin = isSuperAdmin;
 
@@ -140,7 +159,7 @@ export const getUserWorkspaces = async (userId) => {
   const Membership = getMembershipModel();
   const userObjectId = new mongoose.Types.ObjectId(userId);
 
-  return await Membership.aggregate([
+  const rows = await Membership.aggregate([
     {
       $match: {
         userId: userObjectId,
@@ -208,8 +227,25 @@ export const getUserWorkspaces = async (userId) => {
             },
           },
           {
-            $project: { code: 1, name: 1, url: 1, launchType: 1, isExternal: 1 },
+            $project: {
+              code: 1,
+              name: 1,
+              description: 1,
+              url: 1,
+              launchType: 1,
+              launchMode: 1,
+              launchPathTemplate: 1,
+              requiresAppRole: 1,
+              requiresTenantProvisioning: 1,
+              provisioningProvider: 1,
+              provisioningEnvironment: 1,
+              isDefaultForTrial: 1,
+              isExternal: 1,
+              displayOrder: 1,
+              isActive: 1,
+            },
           },
+          { $sort: { displayOrder: 1, name: 1 } },
         ],
         as: "products",
       },
@@ -224,4 +260,8 @@ export const getUserWorkspaces = async (userId) => {
       },
     }
   ]);
+  return rows.map((row) => ({
+    ...row,
+    products: (row.products || []).map(normalizeProductDto),
+  }));
 };

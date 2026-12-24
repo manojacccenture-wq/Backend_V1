@@ -60,7 +60,7 @@ export const ensureDefaultTrialPlan = async () => {
       isActive: true,
       price: 0,
       maxUsers: 5,
-      maxProducts: 1,
+      maxProducts: 2,
       isTrialPlan: true,
       trialDays: 14,
     });

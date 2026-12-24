@@ -14,6 +14,7 @@ import { initializeTenantBilling } from "../../../modules/global/plans/services/
 import { getCapabilityModel } from "../../../modules/businessRole/models/capability.model.js";
 import { getBusinessRoleModel } from "../../../modules/businessRole/models/businessRole.model.js";
 import { CAPABILITY_REGISTRY, PRESET_BUSINESS_ROLES } from "../../../modules/businessRole/constants/capabilities.constants.js";
+import { registerProductsIdempotent } from "../../../modules/global/products/services/product.service.js";
 
 /**
  * Super Admin & IAM Baseline Seeder
@@ -304,17 +305,44 @@ export const seedData = async () => {
   businessRoles.forEach((br) => (businessRoleMap[br.name] = br._id));
 
 
-  // ── 5. SEED PRODUCTS ───────────────────────────────────────────────────────
+  // ── 5. SEED PRODUCTS (idempotent, no product-specific env vars) ────────────
   console.log("🛒 Creating Products...");
-  const kitchenApp = await Product.create({
-    name: "Anas Kitchen",
-    code: "ANAS_KITCHEN",
-    description: "Core restaurant management application",
-    isActive: true,
-    url: process.env.FOODERP_URL || "https://fooderp.lhs.local/fooderp-dev",
-    launchType: "redirect",
-    isExternal: true
-  });
+  await registerProductsIdempotent([
+    {
+      name: "Anas Kitchen",
+      code: "ANAS_KITCHEN",
+      description: "Core restaurant management application",
+      url: "http://103.61.225.80/fooderp-qa/dashboard/menu",
+      launchType: "redirect",
+      launchMode: "sso",
+      launchPathTemplate: null,
+      requiresAppRole: true,
+      requiresTenantProvisioning: true,
+      provisioningProvider: "FOODERP",
+      provisioningEnvironment: "QA",
+      isDefaultForTrial: true,
+      isExternal: true,
+      displayOrder: 0,
+      isActive: true,
+    },
+    {
+      name: "Street Vendor",
+      code: "STREET_VENDOR",
+      description: "Mobile QR code ordering for stalls and takeaway counters",
+      url: "https://streetvendor-kohl.vercel.app",
+      launchType: "new_tab",
+      launchMode: "direct_tenant",
+      launchPathTemplate: "/street-vendor/{tenantId}",
+      requiresAppRole: false,
+      requiresTenantProvisioning: true,
+      provisioningProvider: "FOODERP",
+      provisioningEnvironment: "DEV",
+      isDefaultForTrial: true,
+      isExternal: true,
+      displayOrder: 2,
+      isActive: true,
+    },
+  ]);
 
   // ── 6. SUPER ADMIN USERS ───────────────────────────────────────────────────
   console.log("👤 Creating Global Super Admin Accounts...");

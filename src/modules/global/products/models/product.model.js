@@ -6,24 +6,73 @@ const productSchema = new mongoose.Schema(
     name: {
       type: String,
       required: true,
+      trim: true,
     },
 
     code: {
       type: String,
       required: true,
-      unique: true, // 🔥 IMPORTANT (crm, billing)
+      unique: true, // Stable uppercase identifier (e.g. ANAS_KITCHEN, STREET_VENDOR)
+      uppercase: true,
+      trim: true,
     },
 
-    description: String,
+    description: {
+      type: String,
+      default: "",
+      trim: true,
+    },
 
     url: {
       type: String,
-      required: false, // Ensure backward compatibility with mock data
+      required: false,
+      default: "",
+      trim: true,
     },
 
     launchType: {
       type: String,
-      default: "redirect", // "redirect" | "iframe" | "new_tab"
+      enum: ["redirect", "iframe", "new_tab"],
+      default: "redirect",
+    },
+
+    launchMode: {
+      type: String,
+      enum: ["sso", "direct_tenant", "direct"],
+      default: "sso",
+    },
+
+    launchPathTemplate: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
+    requiresAppRole: {
+      type: Boolean,
+      default: true,
+    },
+
+    requiresTenantProvisioning: {
+      type: Boolean,
+      default: true,
+    },
+
+    provisioningProvider: {
+      type: String,
+      enum: ["FOODERP", null],
+      default: "FOODERP",
+    },
+
+    provisioningEnvironment: {
+      type: String,
+      enum: ["DEV", "QA", "PROD", null],
+      default: "QA",
+    },
+
+    isDefaultForTrial: {
+      type: Boolean,
+      default: false,
     },
 
     isExternal: {
