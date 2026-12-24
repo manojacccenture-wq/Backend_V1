@@ -1,11 +1,11 @@
-import { asyncHandler } from "../../../../shared/utils/asyncHandler/asyncHandler.js";
-import * as productService from "../services/product.service.js";
+import { asyncHandler } from "../../../../../shared/utils/asyncHandler/asyncHandler.js";
+import * as productService from "../../services/product.service.js";
 import {
   createProductSchema,
   updateProductSchema,
   toggleProductStatusSchema,
   listAdminProductsQuerySchema,
-} from "../validation/product.validation.js";
+} from "../../validation/product.validation.js";
 
 export const listActiveProductsController = asyncHandler(async (_req, res) => {
   const products = await productService.listActiveProducts();
