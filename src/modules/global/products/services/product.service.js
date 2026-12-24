@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { getProductModel } from "../models/product.model.js";
+import { getMembershipModel } from "../../membership/models/membership.model.js";
 import { getRedis } from "../../../../config/redis/redis.js";
 import {
   normalizeBaseUrl,
@@ -74,39 +75,94 @@ export const invalidateAllContextCaches = async () => {
   }
 };
 
-export const invalidateUserTenantContextCache = async (userId, tenantId) => {
+/**
+ * Invalidates a user's cached context for the specified tenant AND the
+ * fallback `:global` key read by headerless `/v1/api/auth/me` and login.
+ * Optional deps parameter supports isolated unit testing without altering callers.
+ */
+export const invalidateUserTenantContextCache = async (
+  userId,
+  tenantId,
+  { redisClient = null } = {}
+) => {
   try {
-    const redis = getRedis();
-    if (!redis?.isOpen) return;
+    const redis = redisClient || getRedis();
+    if (!redis?.isOpen || !userId) return 0;
 
-    const keys = [`ctx:${userId}:${tenantId || "global"}`];
-    await redis.del(keys);
+    const keys = new Set([`ctx:${userId}:global`]);
+    if (tenantId && tenantId !== "global") {
+      keys.add(`ctx:${userId}:${tenantId}`);
+    }
+
+    const keyList = [...keys];
+    await redis.del(keyList);
+    return keyList.length;
   } catch (err) {
     console.warn("[Products] Redis user context invalidation warning:", err.message);
+    return 0;
   }
 };
 
 /**
- * Invalidates all cached user security contexts for a specific tenant
- * (`ctx:*:${tenantId}`) using non-blocking Redis SCAN.
+ * Invalidates all cached user security contexts for a specific tenant:
+ *   1. All tenant-specific keys (`ctx:*:${tenantId}`) via non-blocking Redis SCAN.
+ *   2. The `:global` context cache key (`ctx:${member.userId}:global`) for every
+ *      active member of that tenant so headerless `/v1/api/auth/me` and login
+ *      never return stale product lists.
+ *
+ * Unrelated tenants' tenant-specific and `:global` cache keys are never touched.
+ * Optional deps parameter supports isolated unit testing without altering callers.
  */
-export const invalidateTenantContextCaches = async (tenantId) => {
+export const invalidateTenantContextCaches = async (
+  tenantId,
+  { redisClient = null, MembershipModel = null } = {}
+) => {
   try {
-    const redis = getRedis();
+    const redis = redisClient || getRedis();
     if (!redis?.isOpen || !tenantId) return 0;
 
-    const pattern = `ctx:*:${tenantId}`;
-    const keysToDelete = [];
+    const keySet = new Set();
 
+    // 1. Scan tenant-specific context keys
+    const pattern = `ctx:*:${tenantId}`;
     for await (const batch of redis.scanIterator({ MATCH: pattern, COUNT: 100 })) {
       if (Array.isArray(batch)) {
-        keysToDelete.push(...batch);
+        for (const k of batch) {
+          if (k) keySet.add(k);
+        }
       } else if (batch) {
-        keysToDelete.push(batch);
+        keySet.add(batch);
       }
     }
 
+    // 2. Include `:global` keys for active members of this tenant only
+    try {
+      const Membership = MembershipModel || getMembershipModel();
+      const queryTenantId = mongoose.Types.ObjectId.isValid(tenantId)
+        ? new mongoose.Types.ObjectId(tenantId)
+        : tenantId;
+      const members = await Membership.find({
+        tenantId: queryTenantId,
+        isActive: true,
+      })
+        .select("userId")
+        .lean();
+
+      for (const member of members || []) {
+        if (member?.userId) {
+          keySet.add(`ctx:${member.userId}:global`);
+        }
+      }
+    } catch (memberErr) {
+      console.warn(
+        `[Products] Active member lookup skipped during tenant cache invalidation (${tenantId}):`,
+        memberErr.message
+      );
+    }
+
+    const keysToDelete = [...keySet];
     if (keysToDelete.length === 0) return 0;
+
     await redis.del(keysToDelete);
     return keysToDelete.length;
   } catch (err) {
